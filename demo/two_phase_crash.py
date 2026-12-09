@@ -22,6 +22,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+# 本 demo 会打印 ✅/❌，Windows 控制台默认 GBK 编不出来；显式切 UTF-8。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):  # pragma: no cover - exotic consoles
+            pass
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -99,7 +107,14 @@ def main() -> int:
         print(f"  │ {line}")
     if first.stderr.strip():
         print("  │ stderr: " + first.stderr.strip().replace("\n", " ")[:300])
-    check("进程以 137 退出（= SIGKILL，128+9）", first.returncode == 137, f"returncode={first.returncode}")
+    # Windows: TerminateProcess(137) -> returncode 137.
+    # POSIX:   os.kill(SIGKILL)      -> returncode -9 (killed by signal).
+    expected = 137 if sys.platform == "win32" else -9
+    check(
+        f"进程以 {expected} 退出（= SIGKILL，未被任何清理逻辑拦截）",
+        first.returncode == expected,
+        f"returncode={first.returncode}",
+    )
 
     # ---------------------------------------------------------------- 阶段 2
     banner("阶段 2 · 不做任何清理，直接看数据库留下了什么")
