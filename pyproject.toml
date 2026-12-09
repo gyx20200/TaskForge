@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "taskforge"
+version = "0.1.0"
+description = "TaskForge — task-centric long-horizon runtime built on top of Octop Harness"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+# The upstream runtime is an OPTIONAL dependency: TaskForge core only speaks the
+# AgentRuntime protocol (taskforge.adapters.base) and never imports octop_harness
+# outside of taskforge/adapters/octop.py.
+octop = ["octop-harness>=1.0.5"]
+
+[project.scripts]
+taskforge = "taskforge.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["taskforge"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
