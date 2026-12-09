@@ -37,8 +37,10 @@ instead of a stack trace at 3am.
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import json
+import os
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -62,6 +64,119 @@ _DEFAULT_PROMPT = (
 
 class UpstreamUnavailable(RuntimeError):
     """Raised when the adapter is used without ``octop-harness`` installed."""
+
+
+AGENT_FACTORY_ENV = "TASKFORGE_AGENT_FACTORY"
+
+
+def _accepted_kwargs(target: Any) -> set[str]:
+    try:
+        parameters = inspect.signature(target).parameters
+    except (TypeError, ValueError):  # pragma: no cover - C callables
+        return set()
+    return {
+        name
+        for name, parameter in parameters.items()
+        if parameter.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    }
+
+
+def resolve_agent_factory(spec: str | None = None, *, model: str | None = None) -> Callable[[], Any]:
+    """Return a zero-arg callable that builds a configured upstream agent.
+
+    Lookup order (first match wins):
+
+    1. ``spec`` as ``"module:callable"`` — used by ``eval --agent-factory``;
+    2. ``$TASKFORGE_AGENT_FACTORY`` in the same form;
+    3. :func:`build_harness_agent` — best effort against the installed version.
+
+    Option 1/2 are the supported path and the reason the adapter stays
+    zero-invasive: you keep building your agent (model keys, tools, memory,
+    MCP), and TaskForge only calls it.
+    """
+    target = (spec or os.environ.get(AGENT_FACTORY_ENV) or "").strip()
+    if not target:
+        return lambda: build_harness_agent(model=model)
+    module_name, sep, attr = target.partition(":")
+    if not sep or not module_name or not attr:
+        raise UpstreamUnavailable(
+            f"agent factory must look like 'package.module:callable', got {target!r} "
+            f"(set via --agent-factory or ${AGENT_FACTORY_ENV})",
+        )
+    module = importlib.import_module(module_name)
+    factory = getattr(module, attr)
+    if not callable(factory):
+        raise UpstreamUnavailable(f"agent factory {target!r} is not callable")
+    return factory
+
+
+def build_harness_agent(*, model: str | None = None, **overrides: Any) -> Any:
+    """Best-effort construction of an upstream ``HarnessAgent``.
+
+    Upstream's constructor changed across 0.9.x/1.0.x (config object vs.
+    keyword args vs. a manager). We try the shapes we know, in order, and if
+    none fits we raise with **every** failure listed instead of a bare stack
+    trace. If your installed version is not among them, set
+    ``TASKFORGE_AGENT_FACTORY=your.module:build_agent`` — that is the supported
+    escape hatch, and it keeps this file from becoming a fork of upstream.
+    """
+    try:
+        import octop_harness as upstream
+    except ImportError as exc:  # pragma: no cover - depends on environment
+        raise UpstreamUnavailable(
+            "octop-harness is not installed. `pip install octop-harness`, or point "
+            f"${AGENT_FACTORY_ENV} at your own agent factory.",
+        ) from exc
+
+    agent_cls = getattr(upstream, "HarnessAgent", None)
+    if agent_cls is None:
+        raise UpstreamUnavailable(
+            f"installed octop_harness {getattr(upstream, '__version__', '?')} has no HarnessAgent; "
+            f"set ${AGENT_FACTORY_ENV} instead.",
+        )
+    attempts: list[str] = []
+
+    def attempt(label: str, fn: Callable[[], Any]) -> Any | None:
+        try:
+            agent = fn()
+        except Exception as exc:  # noqa: BLE001 - we report, the caller decides
+            attempts.append(f"{label}: {type(exc).__name__}: {exc}")
+            return None
+        return agent
+
+    config_cls = getattr(upstream, "HarnessAgentConfig", None)
+    config: Any | None = None
+    if config_cls is not None:
+        wanted = {key: value for key, value in {"model": model, **overrides}.items() if value is not None}
+        kwargs = {key: value for key, value in wanted.items() if key in _accepted_kwargs(config_cls)}
+        config = attempt(f"HarnessAgentConfig({', '.join(kwargs)})", lambda: config_cls(**kwargs))
+
+    candidates: list[tuple[str, Callable[[], Any]]] = []
+    if config is not None:
+        from_config = getattr(agent_cls, "from_config", None)
+        if callable(from_config):
+            candidates.append(("HarnessAgent.from_config(config)", lambda: from_config(config)))
+        candidates.append(("HarnessAgent(config)", lambda: agent_cls(config)))
+    manager_cls = getattr(upstream, "HarnessAgentManager", None)
+    if manager_cls is not None and config is not None:
+        def via_manager() -> Any:
+            manager = manager_cls()
+            return manager.create_agent(config)
+
+        candidates.append(("HarnessAgentManager().create_agent(config)", via_manager))
+    candidates.append(("HarnessAgent(model=..., ...)", lambda: agent_cls(**({"model": model} if model else {}), **overrides)))
+
+    for label, build in candidates:
+        agent = attempt(label, build)
+        if agent is not None:
+            return agent
+
+    detail = "; ".join(attempts) or "no construction path available"
+    raise UpstreamUnavailable(
+        "could not construct a HarnessAgent from the installed octop-harness. Tried: "
+        f"{detail}. Set ${AGENT_FACTORY_ENV}=your.module:build_agent to supply the agent "
+        "you already build successfully -- TaskForge only needs `.call(prompt, thread_id=...)`.",
+    )
 
 
 def probe_upstream() -> dict[str, Any]:

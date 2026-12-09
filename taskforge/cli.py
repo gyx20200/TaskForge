@@ -3,6 +3,7 @@
 Commands
     run     boot the worker (which recovers first), submit the demo plan, drive it
     status  render the ledger: task, run, steps, attempts, checkpoint chain, events
+    eval    run a benchmark suite through the same submit path, write a baseline report
     probe   report the installed Octop Harness contract (version + real signatures)
 """
 
@@ -18,20 +19,16 @@ from typing import Any, Sequence
 
 from .adapters.simulated import SimulatedRuntime
 from .core import state
-from .core.db import connect, init_schema
+from .core.db import open_ledger
 from .core.ledger import Ledger
 from .modules.taskrun.planner import two_phase_report_plan
 from .worker import Worker
 
 DEFAULT_DB = ".state/taskforge.db"
 DEFAULT_WORK = ".state/work"
+DEFAULT_EVAL_RUNS = ".state/eval"
+DEFAULT_REPORTS = "reports"
 DEMO_TASK_KEY = "demo:two-phase-crash"
-
-
-def open_ledger(db_path: str | Path) -> tuple[sqlite3.Connection, Ledger]:
-    conn = connect(db_path)
-    init_schema(conn)
-    return conn, Ledger(conn)
 
 
 # --------------------------------------------------------------------- rendering
@@ -211,6 +208,43 @@ def cmd_probe(_args: argparse.Namespace) -> int:
     return 0 if report.get("installed") else 1
 
 
+def cmd_eval(args: argparse.Namespace) -> int:
+    from .modules.eval import RuntimeSpec, environment_meta, get_suite, metric_table, run_suite, write_report
+
+    root = Path(__file__).resolve().parents[1]
+    cases = get_suite(args.suite)
+    spec = RuntimeSpec(
+        kind=args.runtime,
+        model=args.model,
+        agent_factory=args.agent_factory,
+        max_attempts=args.max_attempts,
+    )
+    print(f"[eval] suite={args.suite} cases={len(cases)} runtime={spec.label()}")
+    result = run_suite(cases, spec, Path(args.out) / args.runtime)
+
+    meta = environment_meta(runtime=spec.label(), model=args.model, suite=args.suite, root=root)
+    md_path, json_path = write_report(args.reports, result.suite, result.results, meta, stem=args.name)
+
+    print()
+    print(
+        table(
+            ["case", "expect", "got", "result", "turns", "retries", "tokens", "wall_ms", "recovery"],
+            metric_table(result.results),
+        ),
+    )
+    print()
+    recovery = "-" if result.suite.recovery_rate is None else f"{result.suite.recovery_rate:.0%}"
+    print(
+        f"success_rate={result.suite.success_rate:.0%}  avg_turns={result.suite.turns_avg}  "
+        f"avg_tokens={result.suite.tokens_avg}  avg_wall_ms={result.suite.wall_ms_avg}  recovery={recovery}",
+    )
+    for error in result.errors:
+        print(f"error: {error}")
+    print(f"\nreport: {md_path}")
+    print(f"json:   {json_path}")
+    return 0 if result.ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="taskforge", description="TaskForge CLI (phase 1: TaskRun Manager)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -229,6 +263,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     probe = sub.add_parser("probe", help="report the installed Octop Harness contract")
     probe.set_defaults(func=cmd_probe)
+
+    ev = sub.add_parser("eval", help="run a benchmark suite and write a baseline report")
+    ev.add_argument("--suite", default="baseline", choices=("baseline",))
+    ev.add_argument("--runtime", default="simulated", choices=("simulated", "octop"))
+    ev.add_argument("--model", default="", help="model id for the octop runtime")
+    ev.add_argument(
+        "--agent-factory",
+        default="",
+        metavar="MODULE:CALLABLE",
+        help="build the upstream HarnessAgent yourself (default: $TASKFORGE_AGENT_FACTORY)",
+    )
+    ev.add_argument("--out", default=DEFAULT_EVAL_RUNS, help=f"per-case ledgers/artifacts (default {DEFAULT_EVAL_RUNS})")
+    ev.add_argument("--reports", default=DEFAULT_REPORTS, help=f"report dir (default {DEFAULT_REPORTS})")
+    ev.add_argument("--max-attempts", type=int, default=3)
+    ev.add_argument("--name", default=None, help="report file stem (default: eval-<runtime>-<utc stamp>)")
+    ev.set_defaults(func=cmd_eval)
     return parser
 
 

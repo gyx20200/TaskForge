@@ -60,3 +60,17 @@ def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         raise
     else:
         conn.execute("COMMIT")
+
+
+def open_ledger(path: str | Path) -> tuple[sqlite3.Connection, "Ledger"]:  # noqa: F821
+    """Connect, bootstrap the schema, and wrap the connection in a Ledger.
+
+    Lives here (not in cli.py) because the worker, the CLI and the evaluation
+    runner must open the ledger *exactly the same way* — otherwise the eval
+    numbers describe a different database than the one users run.
+    """
+    from .ledger import Ledger  # local import: ledger imports db, avoid a cycle
+
+    conn = connect(path)
+    init_schema(conn)
+    return conn, Ledger(conn)

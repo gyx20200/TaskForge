@@ -29,7 +29,15 @@ _ARTIFACTS = "work"
 class SimulatedRuntime:
     name = "simulated"
 
-    def __init__(self, workdir: str | Path, *, crash_on: str | None = None, step_delay: float = 0.0) -> None:
+    def __init__(
+        self,
+        workdir: str | Path,
+        *,
+        crash_on: str | None = None,
+        fail_on: str | None = None,
+        fail_times: int | None = None,
+        step_delay: float = 0.0,
+    ) -> None:
         self.workdir = Path(workdir)
         self.artifacts = self.workdir / _ARTIFACTS
         self.threads = self.workdir / ".threads"
@@ -37,6 +45,10 @@ class SimulatedRuntime:
         self.threads.mkdir(parents=True, exist_ok=True)
         self.journal = self.workdir / "journal.log"
         self.crash_on = crash_on
+        # Failure injection for the evaluation baseline: "this step raises".
+        # fail_times=None -> always fail; N -> fail only the first N attempts.
+        self.fail_on = fail_on
+        self.fail_times = fail_times
         self.step_delay = step_delay
 
     # ------------------------------------------------------------- thread state
@@ -86,6 +98,16 @@ class SimulatedRuntime:
 
         if self.step_delay:
             time.sleep(self.step_delay)
+
+        if self.fail_on and request.step_name == self.fail_on:
+            if self.fail_times is None or request.attempt_no <= self.fail_times:
+                # A plain step failure (not a crash): the ledger must record it,
+                # retry it, and eventually fail the run — the eval baseline
+                # checks that this accounting is right.
+                self._journal(f"fail step={request.step_name} attempt={request.attempt_no}")
+                raise RuntimeError(
+                    f"simulated failure of step {request.step_name!r} on attempt {request.attempt_no}",
+                )
 
         handler = getattr(self, f"_do_{request.step_name}", None)
         output = handler(request, thread) if handler is not None else self._do_generic(request)

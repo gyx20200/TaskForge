@@ -1,0 +1,85 @@
+"""Runtime selection for evaluation runs, plus fault injection wrappers.
+
+Everything the runner needs to know about *how* to execute a step lives here, so
+that the same case definition can be replayed on the simulated runtime (fast,
+free, deterministic) or on the real Octop Harness (slow, billed, the thing we
+actually want to measure) without touching the case.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ...adapters.simulated import SimulatedRuntime
+from ...core.crash import hard_kill
+from .cases import EvalCase
+
+
+@dataclass(frozen=True)
+class RuntimeSpec:
+    kind: str = "simulated"          # simulated | octop
+    model: str = ""
+    agent_factory: str = ""          # "package.module:callable", octop only
+    max_attempts: int = 3
+
+    def label(self) -> str:
+        if self.kind == "octop":
+            return f"octop:{self.model or 'default-model'}"
+        return "simulated"
+
+    def child_args(self) -> list[str]:
+        args = [
+            "--runtime", self.kind,
+            "--model", self.model,
+            "--max-attempts", str(self.max_attempts),
+        ]
+        if self.agent_factory:
+            args += ["--agent-factory", self.agent_factory]
+        return args
+
+
+def build_runtime(spec: RuntimeSpec, workdir: str | Path, case: EvalCase) -> Any:
+    if spec.kind == "simulated":
+        return SimulatedRuntime(
+            workdir,
+            fail_on=case.fail_on,
+            fail_times=case.fail_times,
+        )
+    if spec.kind == "octop":
+        from ...adapters.octop import OctopRuntime, resolve_agent_factory
+
+        return OctopRuntime(
+            agent_factory=resolve_agent_factory(spec.agent_factory or None, model=spec.model or None),
+            title=case.title,
+        )
+    raise ValueError(f"unknown runtime kind {spec.kind!r} (expected 'simulated' or 'octop')")
+
+
+class CrashRuntime:
+    """Kill the process before the first dispatch of ``crash_on`` runs.
+
+    Wrapping the runtime (instead of teaching each runtime to crash) keeps the
+    fault at the boundary the worker sees: same request object, same ledger
+    state, same correction path. It also means the crash case is a property of
+    the *benchmark*, not of the runtime under test.
+    """
+
+    def __init__(self, inner: Any, crash_on: str) -> None:
+        self.inner = inner
+        self.crash_on = crash_on
+        self.name = f"crash({getattr(inner, 'name', 'runtime')})"
+
+    def execute(self, request: Any) -> Any:
+        if request.step_name == self.crash_on and request.attempt_no == 1:
+            print(
+                f"[eval] injecting SIGKILL before step={request.step_name} attempt=1 "
+                f"(thread={request.thread_id})",
+                flush=True,
+            )
+            hard_kill()
+        return self.inner.execute(request)
+
+    def checkpoint_of(self, thread_id: str) -> str | None:
+        return self.inner.checkpoint_of(thread_id)

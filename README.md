@@ -27,8 +27,16 @@ python -m taskforge.cli run                            # 第二次：自动续�
 python -m taskforge.cli status                         # 看完整账本：task/run/steps/attempts/checkpoint 链/事件流
 python -m taskforge.cli probe                          # 若已装上游：打印实际 API 签名，确认适配器能绑定
 
+# 阶段二：评测基线（走与生产完全相同的提交入口）
+python -m taskforge.cli eval --suite baseline --runtime simulated --name baseline-simulated
+#   -> reports/baseline-simulated.md/.json：4 个用例（单步 / 两步 / 崩溃恢复 / 失败路径）
+
+# 真实上游（需要 API Key；octop-harness 已装，或自带 agent 工厂）
+$env:TASKFORGE_AGENT_FACTORY="my_agent:build_agent"   # 可选：你已能成功构建的 HarnessAgent
+python -m taskforge.cli eval --suite baseline --runtime octop --model <model-id> --name baseline-octop
+
 python demo/two_phase_crash.py                         # 端到端演示（开进程、真 kill、真重启、逐条断言）
-python -m unittest discover -t . -s tests -v           # 6 个测试
+python -m unittest discover -t . -s tests -v           # 11 个测试
 ```
 
 `demo/two_phase_crash.py` 的真实输出（截取）：
@@ -77,12 +85,19 @@ taskforge/
 │   │   └── simulated.py      #   离线确定性运行时（演示/测试用，模拟 thread + checkpoint）
 │   ├── modules/
 │   │   ├── taskrun/          #   阶段一：plan 数据结构（planner.py）
-│   │   ├── skilleco/         #   阶段二：占位，只读事件主链
-│   │   └── eval/             #   阶段三：占位，只读事件主链
+│   │   ├── eval/             #   阶段二：benchmark 运行器 + 指标 + 报告
+│   │   │   ├── cases.py      #     用例 = plan + 期望终态 + 可选故障注入（崩溃/失败）
+│   │   │   ├── runner.py     #     与生产同一入口：每个用例都走 Worker.submit -> drive
+│   │   │   ├── case_runner.py#     崩溃用例的"阶段 1"子进程（真 SIGKILL，不是模拟）
+│   │   │   ├── runtime.py    #     simulated / octop 选择 + CrashRuntime 故障包装
+│   │   │   ├── metrics.py    #     只从 event 主链折叠出指标，可从 event_id=0 复现
+│   │   │   └── report.py     #     固定列的 Markdown baseline（两次运行可直接 diff）
+│   │   └── skilleco/         #   阶段三：占位，只读事件主链
 │   ├── worker.py             # boot(恢复) -> submit(落计划) -> drive(claim/dispatch/close)
-│   └── cli.py                # run / status / probe
+│   └── cli.py                # run / status / eval / probe
 ├── demo/two_phase_crash.py   # 真进程 + 真 SIGKILL 的端到端演示
-└── tests/                    # 状态机 + 恢复语义 + 幂等性
+├── reports/                  # 生成的 baseline 报告（可提交、可 diff）
+└── tests/                    # 状态机 + 恢复语义 + 幂等性 + 评测指标
 ```
 
 ## 4. 统一事件主链（The Single Spine）
@@ -118,7 +133,7 @@ Ledger.create_task / start_run / set_plan / claim_next_step / finish_attempt / f
                           21 step.succeeded
 ```
 
-**为什么这对阶段二/三至关重要**：`attempt.interrupted` → `step.requeued` → `attempt.started(resumed=true)` 这条链，正是将来 Evaluation 计算"恢复成功率""平均重试次数"的数据源；而 `step.succeeded` 里带 `duration_ms` / `tokens`，就是 Skill 排序与 Benchmark 的原始特征。阶段二、三**不允许**写任何状态表——它们只读这条链，然后产出 SKILL.md 和评测报告。这条规矩写进了模块的 docstring 里。
+**为什么这对阶段二/三至关重要**：`attempt.interrupted` → `step.requeued` → `attempt.started(resumed=true)` 这条链，正是阶段二的 Evaluation 计算"恢复成功率""平均重试次数"的数据源；而 `step.succeeded` 里带 `duration_ms` / `tokens`，就是 Skill 排序与 Benchmark 的原始特征。阶段三的经验与阶段二的数字**都不允许**写任何状态表——它们只读这条链，然后产出 SKILL.md 和评测报告。这条规矩写进了模块的 docstring 里。
 
 ## 5. task_id 如何映射到 checkpoint_id
 
@@ -192,15 +207,54 @@ worker  = Worker(ledger, runtime)
 
 现阶段要的语义其实很窄：单机、单 worker、可恢复、可审计。SQLite + 一张事件表就够，而且**语义边界是我们自己定义的**（见第 6、7 节）。将来若需要分布式执行，替换的是 `worker.py` 这一个文件（把 `claim_next_step` 换成带租约的版本），账本语义和事件链不用动——消费者不受影响。
 
-## 10. 阶段二、三的接缝（已预留，未实现）
+## 10. 阶段二：Evaluation Engine（薄版，已实现）
 
-* **Skill Evolution（阶段二）**：从 `event` 链里挑出"高价值成功轨迹"与"反复失败的坑"，蒸馏成 SKILL.md（`<slug>/SKILL.md` + frontmatter，上游按约定自动发现，**不需要任何注册表**），每条 Skill 必须自带 eval case 才能发布。硬门禁：无 eval case 的 Skill 不允许进入 workspace 的 skills 目录。
-* **Evaluation（阶段三）**：benchmark 必须走与生产**完全相同**的入口（`Worker.submit` → `drive`），否则数字不可比。产出：任务成功率、平均派发次数、恢复成功率、with-skill vs without-skill 的配对比较。
+**顺序是刻意的：先有度量，再加能力。** 没有 baseline，"Skill Evolution 让 Agent 变强了"就是一句无法证伪的话。
 
-## 11. 已知缺口（阶段一范围内，明确不做）
+三条设计约束，缺一条数字就不可信：
 
-* 计划是手写的（`two_phase_report_plan`），LLM 自动拆解在阶段二；planner 的返回类型 `PlanSpec` 已固定，替换不改下游。
+1. **用例是数据**（`cases.py`）：plan + 期望终态 + 可选故障注入。runner 不能"帮"用例通过，它只能提交用户也会提交的计划。
+2. **与生产同一入口**：每个用例都调用 `Worker.submit` → `Worker.drive`，runner 不写任何账本行。
+3. **指标只来自事件主链**：`collect_metrics()` 折叠 `event` 表；任意数字都能回到 `event_id` 逐条核对。（定义见下表与 `reports/baseline-simulated.md` 顶部。）
+
+| 指标 | 定义 |
+|---|---|
+| `turns` | 一次派发 = 一条 `attempt.started`。**不是**模型消息数——上游一次调用内部循环几次，我们不去猜 |
+| `retries` | 同一步的第二次及以后派发，来源只有崩溃或失败 |
+| `tokens` | `attempt.succeeded` + `attempt.failed` 事件的 `tokens` 之和：真实计费，失败也计入 |
+| `wall_ms` | 该任务首条事件到末条事件的时间差 |
+| `recovery` | 仅对中途被 SIGKILL 的任务定义：`run.resumed` 出现 **且** 任务最终成功 **且** 没有任何 step 成功两次 |
+
+**崩溃用例怎么做到"真的崩"**：`case_runner` 在子进程里把执行交给 `CrashRuntime`，在目标 step 的第一次派发**之前** `hard_kill()`；父进程随后重新打开同一个 SQLite 文件，`Worker.boot()` 恢复、再 `drive()` 跑完。所以 `attempt.interrupted` / `step.requeued` / `run.resumed` 都是真实发生的事件。若子进程没有以 137 退出，runner 直接判该用例失败——"假崩溃"得到的恢复率没有意义。
+
+**simulated 基线（4/4，恢复 1/1）**：`reports/baseline-simulated.md`
+
+为什么 simulated 也值得发布：它验证的是**评测管道本身**——成功、失败、崩溃恢复三种记账都对。换成真模型时只改 `--runtime`，报告格式不变，两次报告可直接 diff。
+
+**真实上游 baseline（待在本机执行）**：
+
+```bash
+python -m taskforge.cli eval --suite baseline --runtime octop --model <model-id> --name baseline-octop
+```
+
+`--runtime octop` 需要 `octop-harness` 已安装。若其默认构造方式与你手上的版本不符（上游各版本构造差异较大），用零侵入逃生门——把你**已经能成功构建**的 agent 交给 TaskForge：
+
+```bash
+$env:TASKFORGE_AGENT_FACTORY="my_module:build_agent"   # 返回配置好的 HarnessAgent
+python -m taskforge.cli eval --suite baseline --runtime octop --name baseline-octop
+```
+
+TaskForge 只需要它的 `.call(prompt, thread_id=...)` 与 checkpoint 暴露；模型、Key、工具、memory 全归你。
+
+## 11. 阶段三的接缝：Skill Evolution（已预留，未实现）
+
+从 `event` 链里挑出"高价值成功轨迹"与"反复失败的坑"，蒸馏成 SKILL.md（`<slug>/SKILL.md` + frontmatter，上游按约定自动发现，**不需要任何注册表**）。硬门禁：每条 Skill 必须自带 eval case 才能发布，且发布前后的对比必须是**同一个 suite 的两次报告 diff**——这正是第 10 节那套指标存在的理由。
+
+## 12. 已知缺口（明确不做，避免误读）
+
+* **真实上游 baseline 尚未产出**：本机未安装 `octop-harness`（PyPI 拉取超时）且环境中没有任何模型 API Key。代码路径（`OctopRuntime` + `resolve_agent_factory` + `--agent-factory`）已就绪，跑法见第 10 节。
+* 计划是手写的（`two_phase_report_plan`），LLM 自动拆解在后续阶段；planner 返回类型 `PlanSpec` 已固定，替换不改下游。
 * 没有并行步骤调度（依赖是"全部成功才放行"，顺序执行）。
 * 没有取消/暂停的用户入口（状态机里的 `cancelled` 已预留）。
-* 没有真实上游的集成测试（本机未安装 `octop-harness`）；`probe` 与 `OctopRuntime` 是为此准备的绑定路径，装上后应先跑 `probe` 再跑 demo。
+* 评测目前 4 个用例、单次运行：没有多次重复的方差，也没有 with-skill / without-skill 的配对比较（阶段三补）。
 * 单写者假设（见第 7 节），不含分布式锁。
