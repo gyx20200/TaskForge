@@ -42,19 +42,44 @@ class RuntimeSpec:
 
 def build_runtime(spec: RuntimeSpec, workdir: str | Path, case: EvalCase) -> Any:
     if spec.kind == "simulated":
-        return SimulatedRuntime(
-            workdir,
-            fail_on=case.fail_on,
-            fail_times=case.fail_times,
-        )
-    if spec.kind == "octop":
+        runtime = SimulatedRuntime(workdir)
+    elif spec.kind == "octop":
         from ...adapters.octop import OctopRuntime, resolve_agent_factory
 
-        return OctopRuntime(
+        runtime = OctopRuntime(
             agent_factory=resolve_agent_factory(spec.agent_factory or None, model=spec.model or None),
             title=case.title,
         )
-    raise ValueError(f"unknown runtime kind {spec.kind!r} (expected 'simulated' or 'octop')")
+    else:
+        raise ValueError(f"unknown runtime kind {spec.kind!r} (expected 'simulated' or 'octop')")
+    if case.fail_on:
+        runtime = FailRuntime(runtime, case.fail_on, times=case.fail_times)
+    return runtime
+
+
+class FailRuntime:
+    """Make one step fail for real, without teaching the runtime to fail.
+
+    Injecting at the boundary means the same case exercises the retry path of
+    *any* runtime under test, including the real upstream agent — a failure-path
+    case that can only fail on the simulator proves nothing about production.
+    """
+
+    def __init__(self, inner: Any, fail_on: str, *, times: int | None = None) -> None:
+        self.inner = inner
+        self.fail_on = fail_on
+        self.times = times
+        self.name = f"fail({getattr(inner, 'name', 'runtime')})"
+
+    def execute(self, request: Any) -> Any:
+        if request.step_name == self.fail_on and (self.times is None or request.attempt_no <= self.times):
+            raise RuntimeError(
+                f"injected failure of step {self.fail_on!r} on attempt {request.attempt_no}"
+            )
+        return self.inner.execute(request)
+
+    def checkpoint_of(self, thread_id: str) -> str | None:
+        return self.inner.checkpoint_of(thread_id)
 
 
 class CrashRuntime:

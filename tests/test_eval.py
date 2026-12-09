@@ -72,7 +72,7 @@ class EvalMetricsTests(unittest.TestCase):
         self.assertEqual(metrics.steps_failed, 1)
         self.assertEqual(metrics.retries, 2)    # max_attempts=3 -> attempts 2 and 3 are retries
         self.assertEqual(metrics.turns, 4)      # 2 steps + 2 retries
-        self.assertIn("simulated failure", metrics.error or "")
+        self.assertIn("injected failure", metrics.error or "")
         self.assertIsNone(metrics.recovery_ok)
 
     def test_aggregate_rates(self) -> None:

@@ -20,11 +20,12 @@ from .cases import EvalCase, baseline_cases, get_case, get_suite
 from .metrics import SuiteMetrics, TaskMetrics, aggregate, collect_metrics, metric_table
 from .report import environment_meta, render_markdown, write_report
 from .runner import SuiteResult, run_suite
-from .runtime import CrashRuntime, RuntimeSpec, build_runtime
+from .runtime import CrashRuntime, FailRuntime, RuntimeSpec, build_runtime
 
 __all__ = [
     "CrashRuntime",
     "EvalCase",
+    "FailRuntime",
     "RuntimeSpec",
     "SuiteMetrics",
     "SuiteResult",

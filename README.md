@@ -199,6 +199,10 @@ worker  = Worker(ledger, runtime)
 
 我们没有硬编码上游 `call()` 的签名。原因：`HarnessAgent.call` 在 v0.9 → v1.0 之间变过形，硬编码要么在下次升级时炸，要么逼我们永久钉版本。`OctopRuntime` 改用 `inspect.signature` 在运行时判定 `thread_id` 关键字是否被接受，`python -m taskforge.cli probe` 会把装好的版本和真实签名打出来——**绑定失败在一条命令内暴露，而不是凌晨三点的堆栈**。
 
+**同步的账本，异步的 Agent。** 上游 `HarnessAgent.call` 是协程。一个未被 await 的协程是真值——它会让每一步都"成功"：耗时 0ms、tokens 0、checkpoint 空，而事件主链会把这段虚构原样记下来。所以适配器里有一层 `_AsyncBridge`：一条守护线程上跑一个事件循环，worker 侧用 `run_coroutine_threadsafe(...).result()` 阻塞等待。结果是 TaskForge 保持同步（账本不该"为了异步而异步"），上游保持它自己的异步世界，且**多次派发复用同一个事件循环**（连接池与客户端不会被每次重建）。
+
+由此有一条看门狗式判据：**任何一次真实模型调用，`tokens` 与 `duration_ms` 都必须大于 0**。它们恒为 0 时，第一个该怀疑的不是模型，而是适配器没有等到结果。
+
 已有的能力一律不重造：模型、工具、MCP、memory、子 Agent、checkpoint 都留在上游。TaskForge 只补三样上游确实没有的东西。
 
 ## 9. 为什么不直接用 Temporal / Prefect / Celery
@@ -226,6 +230,8 @@ worker  = Worker(ledger, runtime)
 | `recovery` | 仅对中途被 SIGKILL 的任务定义：`run.resumed` 出现 **且** 任务最终成功 **且** 没有任何 step 成功两次 |
 
 **崩溃用例怎么做到"真的崩"**：`case_runner` 在子进程里把执行交给 `CrashRuntime`，在目标 step 的第一次派发**之前** `hard_kill()`；父进程随后重新打开同一个 SQLite 文件，`Worker.boot()` 恢复、再 `drive()` 跑完。所以 `attempt.interrupted` / `step.requeued` / `run.resumed` 都是真实发生的事件。若子进程没有以 137 退出，runner 直接判该用例失败——"假崩溃"得到的恢复率没有意义。
+
+**失败注入在运行时边界，而不是在模拟器里**：`FailRuntime` 由 `build_runtime` 统一包住被测运行时，所以 failure-path 用例在 `--runtime octop` 下也是真的失败、真的重试、真的记 `attempt.failed`——"只有模拟器会失败"的用例证明不了生产行为。
 
 **simulated 基线（4/4，恢复 1/1）**：`reports/baseline-simulated.md`
 

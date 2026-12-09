@@ -37,10 +37,12 @@ instead of a stack trace at 3am.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import json
 import os
+import threading
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -210,6 +212,100 @@ def probe_upstream() -> dict[str, Any]:
     return report
 
 
+class _AsyncBridge:
+    """One background event loop: the sync/async seam of this adapter.
+
+    TaskForge stays synchronous on purpose — a task ledger does not become more
+    reliable by becoming async, and sync code is far easier to replay. But the
+    upstream agent is async. So the adapter owns a single event loop on a single
+    daemon thread and blocks on ``run_coroutine_threadsafe``: the agent sees a
+    normal async world (and keeps its clients and connection pools alive on that
+    one loop across steps), while the worker sees a blocking ``execute``.
+    """
+
+    def __init__(self) -> None:
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+
+    def _ensure(self) -> asyncio.AbstractEventLoop:
+        with self._lock:
+            if self._loop is None or self._loop.is_closed():
+                loop = asyncio.new_event_loop()
+                thread = threading.Thread(
+                    target=self._serve,
+                    args=(loop,),
+                    name="taskforge-agent-loop",
+                    daemon=True,
+                )
+                thread.start()
+                self._loop, self._thread = loop, thread
+            return self._loop
+
+    @staticmethod
+    def _serve(loop: asyncio.AbstractEventLoop) -> None:
+        asyncio.set_event_loop(loop)
+        loop.run_forever()
+
+    def run(self, awaitable: Any, timeout: float | None = None) -> Any:
+        loop = self._ensure()
+        future = asyncio.run_coroutine_threadsafe(_as_coroutine(awaitable), loop)
+        return future.result(timeout)
+
+    def close(self) -> None:
+        with self._lock:
+            loop, thread = self._loop, self._thread
+            self._loop, self._thread = None, None
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(loop.stop)
+        if thread is not None:
+            thread.join(timeout=5)
+
+
+async def _as_coroutine(value: Any) -> Any:
+    return await value
+
+
+def _as_text(value: Any) -> str | None:
+    """Pull text out of a str, a content-block list, or a message-like mapping."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple)):
+        joined = "".join(part for part in (_as_text(item) for item in value) if part)
+        return joined or None
+    if isinstance(value, Mapping):
+        for key in ("text", "content"):
+            text = _as_text(value.get(key))
+            if text:
+                return text
+        return None
+    return None
+
+
+def _total_tokens(usage: Any) -> int:
+    """Token count of a usage record, dict-shaped or attribute-shaped."""
+    if usage is None:
+        return 0
+    if isinstance(usage, Mapping):
+        for key in ("total_tokens", "total", "tokens"):
+            value = usage.get(key)
+            if isinstance(value, (int, float)) and value:
+                return int(value)
+        return sum(
+            int(usage.get(key, 0) or 0)
+            for key in ("prompt_tokens", "completion_tokens", "input_tokens", "output_tokens")
+        )
+    for attr in ("total_tokens", "total", "tokens"):
+        value = getattr(usage, attr, None)
+        if isinstance(value, (int, float)) and value:
+            return int(value)
+    prompt = getattr(usage, "prompt_tokens", None) or getattr(usage, "input_tokens", None)
+    completion = getattr(usage, "completion_tokens", None) or getattr(usage, "output_tokens", None)
+    return int(prompt or 0) + int(completion or 0)
+
+
 class OctopRuntime:
     """Bridge ``AgentRuntime`` onto an upstream ``HarnessAgent``.
 
@@ -251,6 +347,7 @@ class OctopRuntime:
         self._title = title
         self._accepts_thread_kwarg: bool | None = None
         self._last_checkpoints: dict[str, str] = {}
+        self._bridge = _AsyncBridge()
 
     # ------------------------------------------------------------------ agent
 
@@ -283,12 +380,18 @@ class OctopRuntime:
     def execute(self, request: StepRequest) -> StepResult:
         agent = self._resolve_agent()
         prompt = self._prompt_builder(request) if self._prompt_builder else self._default_prompt(request)
-        started = time.perf_counter()
 
         kwargs: dict[str, Any] = {}
         if self._supports_thread_kwarg(agent):
             kwargs[self._thread_kwarg] = request.thread_id
-        result = agent.call(prompt, **kwargs)
+
+        started = time.perf_counter()
+        # ``HarnessAgent.call`` is async in current upstream releases, while a
+        # few fakes and older builds return plain values. ``_settle`` makes both
+        # behave the same: an attempt is only recorded after the agent is done.
+        raw = agent.call(prompt, **kwargs)
+        result = self._settle(raw)
+        duration_ms = int((time.perf_counter() - started) * 1000)
 
         text = self._text_of(result)
         checkpoint_id = self._checkpoint_of(agent, result)
@@ -297,9 +400,35 @@ class OctopRuntime:
         return StepResult(
             output={"text": text, "step": request.step_name, "attempt": request.attempt_no},
             checkpoint_id=checkpoint_id,
-            tokens=int(getattr(result, "usage", {}).get("total_tokens", 0)) if isinstance(getattr(result, "usage", None), Mapping) else 0,
-            duration_ms=int((time.perf_counter() - started) * 1000),
+            tokens=self._tokens_of(result),
+            duration_ms=duration_ms,
         )
+
+    def _settle(self, value: Any) -> Any:
+        """Drive coroutines to completion; pass plain values straight through."""
+        for _ in range(4):
+            if inspect.isasyncgen(value):
+                value = self._bridge.run(self._drain(value))
+                continue
+            if not inspect.isawaitable(value):
+                return value
+            value = self._bridge.run(value)
+        raise UpstreamUnavailable(
+            f"agent result is still awaitable after 4 rounds ({type(value)!r}); "
+            "return a final result object instead of a nested coroutine"
+        )
+
+    @staticmethod
+    async def _drain(agen: Any) -> str:
+        chunks: list[str] = []
+        async for chunk in agen:
+            text = _as_text(getattr(chunk, "content", chunk))
+            chunks.append(text if text is not None else str(chunk))
+        return "".join(chunks)
+
+    def close(self) -> None:
+        """Release the background loop. Safe to call more than once."""
+        self._bridge.close()
 
     def checkpoint_of(self, thread_id: str) -> str | None:
         return self._last_checkpoints.get(thread_id)
@@ -314,15 +443,33 @@ class OctopRuntime:
         )
 
     def _text_of(self, result: Any) -> str:
+        for attr in ("content", "text", "output", "message"):
+            text = _as_text(getattr(result, attr, None))
+            if text is not None:
+                return text
+        if isinstance(result, Mapping):
+            for key in ("content", "text", "output", "message"):
+                text = _as_text(result.get(key))
+                if text is not None:
+                    return text
+            return json.dumps(result, ensure_ascii=False, default=str)
         if isinstance(result, str):
             return result
-        for attr in ("content", "text", "output", "message"):
-            value = getattr(result, attr, None)
-            if isinstance(value, str):
-                return value
-        if isinstance(result, Mapping):
-            return str(result.get("content") or result.get("text") or result)
         return str(result)
+
+    @staticmethod
+    def _tokens_of(result: Any) -> int:
+        """Best-effort token count across the result shapes we have seen."""
+        owners = [result, getattr(result, "response_metadata", None)]
+        for owner in owners:
+            if owner is None:
+                continue
+            for attr in ("usage", "usage_metadata", "token_usage", "stats"):
+                usage = owner.get(attr) if isinstance(owner, Mapping) else getattr(owner, attr, None)
+                total = _total_tokens(usage)
+                if total:
+                    return total
+        return 0
 
     def _checkpoint_of(self, agent: Any, result: Any) -> str | None:
         if self._checkpoint_reader is not None:
