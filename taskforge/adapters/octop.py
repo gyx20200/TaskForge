@@ -45,6 +45,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 from .base import StepRequest, StepResult
@@ -306,6 +307,102 @@ def _total_tokens(usage: Any) -> int:
     return int(prompt or 0) + int(completion or 0)
 
 
+def _is_assistant(message: Any) -> bool:
+    if isinstance(message, Mapping):
+        return message.get("role") in (None, "assistant")
+    return "AI" in type(message).__name__
+
+
+def _messages_of(result: Any) -> list[Any]:
+    """Upstream's default protocol returns the graph state: ``{"messages": [...]}``."""
+    if isinstance(result, Mapping):
+        messages = result.get("messages")
+        if isinstance(messages, list):
+            return messages
+    return []
+
+
+def _message_usage(message: Any) -> int:
+    """Token usage carried by one LangChain-style message, if any."""
+    if isinstance(message, Mapping):
+        total = _total_tokens(message.get("usage_metadata"))
+        if total:
+            return total
+        for key in ("token_usage", "usage"):
+            total = _total_tokens(message.get(key))
+            if total:
+                return total
+        meta = message.get("response_metadata")
+        if isinstance(meta, Mapping):
+            for key in ("token_usage", "usage"):
+                total = _total_tokens(meta.get(key))
+                if total:
+                    return total
+        return 0
+    total = _total_tokens(getattr(message, "usage_metadata", None))
+    if total:
+        return total
+    meta = getattr(message, "response_metadata", None)
+    if isinstance(meta, Mapping):
+        for key in ("token_usage", "usage"):
+            total = _total_tokens(meta.get(key))
+            if total:
+                return total
+    return 0
+
+
+def _workspace_of(agent: Any) -> Path | None:
+    """The directory upstream treats as the agent workspace (defaults to cwd)."""
+    for owner in (agent, getattr(agent, "config", None), getattr(agent, "_config", None)):
+        if owner is None:
+            continue
+        value = getattr(owner, "workspace_dir", None)
+        if value:
+            return Path(str(value))
+    workspace = getattr(agent, "workspace", None)
+    for attr in ("workspace_dir", "root_dir"):
+        value = getattr(workspace, attr, None)
+        if value:
+            return Path(str(value))
+    return None
+
+
+def describe_result(result: Any, *, depth: int = 0, limit: int = 12) -> list[str]:
+    """A compact structure tree, for ``probe --call`` when a shape surprises us."""
+    pad = "  " * depth
+    lines: list[str] = []
+    if depth > 4:
+        return [f"{pad}…"]
+    if isinstance(result, Mapping):
+        lines.append(f"{pad}{type(result).__name__}[{len(result)}]")
+        for index, (key, value) in enumerate(result.items()):
+            if index >= limit:
+                lines.append(f"{pad}  … {len(result) - limit} more keys")
+                break
+            lines.append(f"{pad}  {key!r}: {type(value).__name__}")
+            if depth < 2 and isinstance(value, (Mapping, list)):
+                lines.extend(describe_result(value, depth=depth + 1, limit=limit))
+    elif isinstance(result, (list, tuple)):
+        lines.append(f"{pad}{type(result).__name__}[{len(result)}]")
+        for item in list(result)[:limit]:
+            lines.extend(describe_result(item, depth=depth + 1, limit=limit))
+    elif isinstance(result, str):
+        lines.append(f"{pad}str({len(result)}): {result[:80]!r}")
+    else:
+        attrs = [
+            attr
+            for attr in dir(result)
+            if not attr.startswith("_") and not callable(getattr(result, attr, None))
+        ]
+        lines.append(f"{pad}{type(result).__name__} attrs={attrs[:limit]}")
+        for attr in attrs[:4]:
+            value = getattr(result, attr, None)
+            if isinstance(value, (Mapping, list)):
+                lines.append(f"{pad}  {attr}:")
+                lines.extend(describe_result(value, depth=depth + 2, limit=limit))
+    return lines
+
+
 class OctopRuntime:
     """Bridge ``AgentRuntime`` onto an upstream ``HarnessAgent``.
 
@@ -347,6 +444,7 @@ class OctopRuntime:
         self._title = title
         self._accepts_thread_kwarg: bool | None = None
         self._last_checkpoints: dict[str, str] = {}
+        self._skill_dirs_ready = False
         self._bridge = _AsyncBridge()
 
     # ------------------------------------------------------------------ agent
@@ -360,7 +458,29 @@ class OctopRuntime:
                     "Run `python -m taskforge.cli probe` to inspect the installed contract."
                 )
             self._agent = self._agent_factory()
+        self._ensure_skill_dirs(self._agent)
         return self._agent
+
+    def _ensure_skill_dirs(self, agent: Any) -> None:
+        """Create upstream's two skill roots before the first call.
+
+        deepagents' skills middleware warns once per missing root, and on a
+        fresh workspace both ``skills/`` and ``_builtin_skills/`` are absent —
+        so every run would start with two warnings. Upstream owns the content
+        (``_builtin_skills`` is re-synced at init); we only make the
+        directories exist so the workspace is "clean" from the first step.
+        """
+        if self._skill_dirs_ready:
+            return
+        self._skill_dirs_ready = True
+        workspace = _workspace_of(agent)
+        if workspace is None:
+            return
+        for name in ("skills", "_builtin_skills"):
+            try:
+                (workspace / name).mkdir(parents=True, exist_ok=True)
+            except OSError:  # read-only workspace: let upstream decide
+                continue
 
     def _supports_thread_kwarg(self, agent: Any) -> bool:
         if self._accepts_thread_kwarg is not None:
@@ -378,6 +498,29 @@ class OctopRuntime:
     # --------------------------------------------------------------- execution
 
     def execute(self, request: StepRequest) -> StepResult:
+        started = time.perf_counter()
+        result = self.call_raw(request)
+        return self.interpret(request, result, (time.perf_counter() - started) * 1000)
+
+    def interpret(self, request: StepRequest, result: Any, duration_ms: float = 0.0) -> StepResult:
+        """Turn a raw upstream result into the adapter-level ``StepResult``."""
+        text = self._text_of(result)
+        checkpoint_id = self._checkpoint_of(self._resolve_agent(), result)
+        if checkpoint_id:
+            self._last_checkpoints[request.thread_id] = checkpoint_id
+        return StepResult(
+            output={"text": text, "step": request.step_name, "attempt": request.attempt_no},
+            checkpoint_id=checkpoint_id,
+            tokens=self._tokens_of(result),
+            duration_ms=int(duration_ms),
+        )
+
+    def call_raw(self, request: StepRequest) -> Any:
+        """Call upstream and return its *settled* result (the raw object).
+
+        Kept public so ``probe --call`` can dump the structure when a version
+        ships a shape we do not recognise.
+        """
         agent = self._resolve_agent()
         prompt = self._prompt_builder(request) if self._prompt_builder else self._default_prompt(request)
 
@@ -385,24 +528,10 @@ class OctopRuntime:
         if self._supports_thread_kwarg(agent):
             kwargs[self._thread_kwarg] = request.thread_id
 
-        started = time.perf_counter()
         # ``HarnessAgent.call`` is async in current upstream releases, while a
         # few fakes and older builds return plain values. ``_settle`` makes both
         # behave the same: an attempt is only recorded after the agent is done.
-        raw = agent.call(prompt, **kwargs)
-        result = self._settle(raw)
-        duration_ms = int((time.perf_counter() - started) * 1000)
-
-        text = self._text_of(result)
-        checkpoint_id = self._checkpoint_of(agent, result)
-        if checkpoint_id:
-            self._last_checkpoints[request.thread_id] = checkpoint_id
-        return StepResult(
-            output={"text": text, "step": request.step_name, "attempt": request.attempt_no},
-            checkpoint_id=checkpoint_id,
-            tokens=self._tokens_of(result),
-            duration_ms=duration_ms,
-        )
+        return self._settle(agent.call(prompt, **kwargs))
 
     def _settle(self, value: Any) -> Any:
         """Drive coroutines to completion; pass plain values straight through."""
@@ -443,6 +572,15 @@ class OctopRuntime:
         )
 
     def _text_of(self, result: Any) -> str:
+        # Upstream's default protocol returns the graph state ``{"messages": [...]}``;
+        # the answer is the last assistant message, not the whole state blob.
+        for message in reversed(_messages_of(result)):
+            if not _is_assistant(message):
+                continue
+            content = message.get("content") if isinstance(message, Mapping) else getattr(message, "content", None)
+            text = _as_text(content)
+            if text:
+                return text
         for attr in ("content", "text", "output", "message"):
             text = _as_text(getattr(result, attr, None))
             if text is not None:
@@ -459,7 +597,16 @@ class OctopRuntime:
 
     @staticmethod
     def _tokens_of(result: Any) -> int:
-        """Best-effort token count across the result shapes we have seen."""
+        """Token count of the final assistant message, across known shapes.
+
+        LangGraph's state keeps usage on each ``AIMessage`` (``usage_metadata``
+        or ``response_metadata['token_usage']``); the plain ``usage`` key on the
+        state itself is always zero, so messages are checked first.
+        """
+        for message in reversed(_messages_of(result)):
+            total = _message_usage(message)
+            if total:
+                return total
         owners = [result, getattr(result, "response_metadata", None)]
         for owner in owners:
             if owner is None:

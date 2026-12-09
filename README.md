@@ -26,6 +26,7 @@ python -m taskforge.cli run --crash-on compose_report   # 第一次：跑到 ste
 python -m taskforge.cli run                            # 第二次：自动续跑
 python -m taskforge.cli status                         # 看完整账本：task/run/steps/attempts/checkpoint 链/事件流
 python -m taskforge.cli probe                          # 若已装上游：打印实际 API 签名，确认适配器能绑定
+python -m taskforge.cli probe --call                   # 真发一次请求，打印返回对象结构（排查 tokens/duration 恒 0）
 
 # 阶段二：评测基线（走与生产完全相同的提交入口）
 python -m taskforge.cli eval --suite baseline --runtime simulated --name baseline-simulated
@@ -202,6 +203,10 @@ worker  = Worker(ledger, runtime)
 **同步的账本，异步的 Agent。** 上游 `HarnessAgent.call` 是协程。一个未被 await 的协程是真值——它会让每一步都"成功"：耗时 0ms、tokens 0、checkpoint 空，而事件主链会把这段虚构原样记下来。所以适配器里有一层 `_AsyncBridge`：一条守护线程上跑一个事件循环，worker 侧用 `run_coroutine_threadsafe(...).result()` 阻塞等待。结果是 TaskForge 保持同步（账本不该"为了异步而异步"），上游保持它自己的异步世界，且**多次派发复用同一个事件循环**（连接池与客户端不会被每次重建）。
 
 由此有一条看门狗式判据：**任何一次真实模型调用，`tokens` 与 `duration_ms` 都必须大于 0**。它们恒为 0 时，第一个该怀疑的不是模型，而是适配器没有等到结果。
+
+**token 的出处只有一个：最后一条 AI 消息。** 上游默认协议返回的是 LangGraph 的图状态 `{"messages": [...]}`，其中状态级 `usage` 字段恒为 0；真实用量挂在 `AIMessage.usage_metadata`（或 `response_metadata["token_usage"]`）上。适配器因此先逆序找最后一条带非零用量的 assistant 消息，找不到才回退到状态级 usage。同一条规则也决定了 `output.text`：取最后一条 assistant 消息的 content，而不是把整个状态字典序列化成字符串。若上游某次发布又换了形状，`python -m taskforge.cli probe --call` 会真发一次请求，并把返回对象的字段树打印出来。
+
+**skill 根目录由适配器补齐。** 上游 skills 中间件对每个不存在的根目录告警一次，而新工作区里 `skills/` 与 `_builtin_skills/` 都还不存在。适配器在首次解析 Agent 时按 `agent.config.workspace_dir` 建好这两个空目录；内容仍归上游（`_builtin_skills/` 会在 init 时被同步），TaskForge 不往里写任何东西。仓库只提交 `skills/.gitkeep`，`_builtin_skills/` 是运行期目录，已 gitignore。
 
 已有的能力一律不重造：模型、工具、MCP、memory、子 Agent、checkpoint 都留在上游。TaskForge 只补三样上游确实没有的东西。
 

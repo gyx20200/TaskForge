@@ -161,6 +161,47 @@ class OctopAdapterTest(unittest.TestCase):
         self.assertEqual(len(tokens), 2)
         self.assertEqual(tokens, [42, 42])
 
+    def test_langgraph_state_yields_the_answer_and_message_usage(self) -> None:
+        class LangGraphAgent:
+            name = "lg"
+
+            async def call(self, prompt: str, thread_id: str | None = None):  # type: ignore[no-untyped-def]
+                return {
+                    "messages": [
+                        {"role": "human", "content": "prompt"},
+                        {
+                            "role": "assistant",
+                            "content": "final answer",
+                            "usage_metadata": {"input_tokens": 30, "output_tokens": 12, "total_tokens": 42},
+                        },
+                    ],
+                    "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                }
+
+        runtime = OctopRuntime(agent=LangGraphAgent())
+        try:
+            result = runtime.execute(request())
+        finally:
+            runtime.close()
+        self.assertEqual(result.output["text"], "final answer")  # not the state JSON
+        self.assertEqual(result.tokens, 42)  # from the message, not the zeroed state key
+
+    def test_skill_roots_are_created_before_the_first_call(self) -> None:
+        workspace = self.tmp / "ws"
+        workspace.mkdir()
+        agent = SimpleNamespace(
+            config=SimpleNamespace(workspace_dir=str(workspace)),
+            call=AsyncAgent(delay=0.001).call,
+        )
+        runtime = OctopRuntime(agent=agent)
+        try:
+            runtime.execute(request())
+        finally:
+            runtime.close()
+        # deepagents warns per missing root; the adapter keeps the workspace clean.
+        self.assertTrue((workspace / "skills").is_dir())
+        self.assertTrue((workspace / "_builtin_skills").is_dir())
+
     def test_fail_runtime_injects_failure_at_the_boundary(self) -> None:
         runtime = FailRuntime(OctopRuntime(agent=AsyncAgent(delay=0.001)), "collect_data", times=1)
         try:

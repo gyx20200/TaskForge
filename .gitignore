@@ -13,3 +13,13 @@ __pycache__/
 demo/.state/
 demo/.work/
 tmptest/
+
+# upstream-owned skill sync target (created on first call)
+_builtin_skills/
+
+
+# upstream runtime state written into the workspace cwd
+memory.sqlite*
+sessions/
+generated/
+

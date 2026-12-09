@@ -13,6 +13,7 @@ import argparse
 import json
 import sqlite3
 import sys
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any, Sequence
@@ -200,12 +201,45 @@ def cmd_status(args: argparse.Namespace) -> int:
         conn.close()
 
 
-def cmd_probe(_args: argparse.Namespace) -> int:
-    from .adapters.octop import probe_upstream
+def cmd_probe(args: argparse.Namespace) -> int:
+    from .adapters.base import StepRequest
+    from .adapters.octop import OctopRuntime, build_harness_agent, describe_result, probe_upstream
 
     report = probe_upstream()
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0 if report.get("installed") else 1
+    if not report.get("installed"):
+        return 1
+    if not getattr(args, "call", False):
+        return 0
+
+    # One real call, dumping the shape: this is how we learn where a given
+    # upstream release hides tokens / text / checkpoints.
+    agent = build_harness_agent(model=args.model)
+    runtime = OctopRuntime(agent=agent, title="probe")
+    request = StepRequest(
+        task_id="probe",
+        run_id="probe-run",
+        step_id="probe-step",
+        step_name="ping",
+        step_kind="agent",
+        step_input={"note": "probe"},
+        attempt_no=1,
+        thread_id="tf-probe",
+    )
+    started = time.perf_counter()
+    try:
+        raw = runtime.call_raw(request)
+    finally:
+        runtime.close()
+    duration_ms = (time.perf_counter() - started) * 1000
+    result = runtime.interpret(request, raw, duration_ms)
+
+    print("\n[probe] raw result structure:")
+    for line in describe_result(raw):
+        print(line)
+    print(f"\n[probe] text={result.output['text'][:120]!r}")
+    print(f"[probe] tokens={result.tokens}  duration_ms={result.duration_ms}  checkpoint={result.checkpoint_id}")
+    return 0
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
@@ -262,6 +296,8 @@ def build_parser() -> argparse.ArgumentParser:
     status.set_defaults(func=cmd_status)
 
     probe = sub.add_parser("probe", help="report the installed Octop Harness contract")
+    probe.add_argument("--call", action="store_true", help="also make one real call and dump the result shape")
+    probe.add_argument("--model", default="", help="model id when --call is used")
     probe.set_defaults(func=cmd_probe)
 
     ev = sub.add_parser("eval", help="run a benchmark suite and write a baseline report")
