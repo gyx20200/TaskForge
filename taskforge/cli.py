@@ -279,6 +279,90 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
+def cmd_evolve(args: argparse.Namespace) -> int:
+    """Learn → install → A/B → report, in one command.
+
+    The order matters and is visible in the output: baseline (no skill),
+    extraction from that baseline's ledgers, install, evolved run. If the
+    verdict regresses the new skill is rolled back into `.taskforge/attic`.
+    """
+    from .modules.eval import RuntimeSpec, get_suite
+    from .modules.evolution import AgentDistiller, SkillRegistry, TemplateDistiller, run_evolution
+    from .modules.evolution.report import write_diff
+
+    root = Path(__file__).resolve().parents[1]
+    spec = RuntimeSpec(
+        kind=args.runtime,
+        model=args.model,
+        agent_factory=args.agent_factory,
+        max_attempts=args.max_attempts,
+    )
+    registry = SkillRegistry(root / args.skills_dir)
+    distiller: object
+    if args.runtime == "octop":
+        from .adapters.octop import resolve_agent_factory
+
+        distiller = AgentDistiller(resolve_agent_factory(args.agent_factory or None, model=args.model or None))
+    else:
+        distiller = TemplateDistiller()
+
+    print(f"[evolve] suite={args.suite} runtime={spec.label()} skills_dir={registry.root}")
+    try:
+        evolution = run_evolution(
+            get_suite(args.suite),
+            spec,
+            registry=registry,
+            distiller=distiller,
+            runs_root=Path(args.runs),
+            suite=args.suite,
+            skill_limit=args.skill_limit,
+        )
+    finally:
+        close = getattr(distiller, "close", None)
+        if callable(close):
+            close()
+
+    md_path, json_path = write_diff(
+        evolution,
+        suite=args.suite,
+        spec=spec,
+        registry=registry,
+        reports_dir=args.reports,
+        stem=args.name,
+    )
+
+    print()
+    print(
+        table(
+            ["case", "result 无/有", "tokens 无", "tokens 有", "Δtokens", "turns 无", "turns 有", "Δturns"],
+            [
+                [
+                    f"`{row.case_id}`",
+                    f"{'PASS' if row.ok_without else 'FAIL'}/{'PASS' if row.ok_with else 'FAIL'}",
+                    row.tokens_without,
+                    row.tokens_with,
+                    f"{row.tokens_delta:+d}",
+                    row.turns_without,
+                    row.turns_with,
+                    f"{row.turns_delta:+d}",
+                ]
+                for row in evolution.comparisons
+            ],
+        ),
+    )
+    print()
+    print(
+        f"tokens: {evolution.tokens_without} → {evolution.tokens_with}  "
+        f"turns: {evolution.turns_without} → {evolution.turns_with}",
+    )
+    print(f"verdict: {evolution.verdict}")
+    for note in evolution.notes:
+        print(f"note: {note}")
+    print(f"\nreport: {md_path}")
+    print(f"json:   {json_path}")
+    return 0 if evolution.evolved.ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="taskforge", description="TaskForge CLI (phase 1: TaskRun Manager)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -315,6 +399,24 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--max-attempts", type=int, default=3)
     ev.add_argument("--name", default=None, help="report file stem (default: eval-<runtime>-<utc stamp>)")
     ev.set_defaults(func=cmd_eval)
+
+    evo = sub.add_parser("evolve", help="learn a skill from a run, then A/B it")
+    evo.add_argument("--suite", default="baseline", choices=("baseline",))
+    evo.add_argument("--runtime", default="simulated", choices=("simulated", "octop"))
+    evo.add_argument("--model", default="", help="model id for the octop runtime")
+    evo.add_argument(
+        "--agent-factory",
+        default="",
+        metavar="MODULE:CALLABLE",
+        help="build the upstream HarnessAgent yourself (default: $TASKFORGE_AGENT_FACTORY)",
+    )
+    evo.add_argument("--max-attempts", type=int, default=3)
+    evo.add_argument("--skill-limit", type=int, default=1, help="how many skills to learn per run")
+    evo.add_argument("--skills-dir", default="skills", help="where learned skills live (default skills/)")
+    evo.add_argument("--runs", default=".state/evolve", help="A/B ledgers (default .state/evolve)")
+    evo.add_argument("--reports", default=DEFAULT_REPORTS, help=f"report dir (default {DEFAULT_REPORTS})")
+    evo.add_argument("--name", default="evolution-diff", help="report file stem")
+    evo.set_defaults(func=cmd_evolve)
     return parser
 
 

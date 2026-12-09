@@ -1,0 +1,173 @@
+"""Skill Evolution Engine tests: registry mechanics + a full simulated A/B.
+
+The A/B test is deliberately end-to-end: baseline run → extraction from the
+baseline ledgers → install → evolved run → diff report. It exercises every
+piece the CLI does, without an LLM.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import unittest
+import uuid
+from pathlib import Path
+
+from taskforge.modules.eval import RuntimeSpec, get_suite, run_suite
+from taskforge.modules.evolution import (
+    ExperienceExtractor,
+    SkillDraft,
+    SkillRegistry,
+    TemplateDistiller,
+    TraceRecord,
+    collect_from_dirs,
+    run_evolution,
+)
+from taskforge.modules.evolution.distill import parse_skill_json
+from taskforge.modules.evolution.report import write_diff
+
+_TMP_BASE = Path(__file__).resolve().parents[1] / ".tmp" / "evolution-tests"
+
+
+def _record(case_id: str = "case-a", **overrides: object) -> TraceRecord:
+    values: dict[str, object] = {
+        "case_id": case_id,
+        "task_id": "task_1",
+        "goal": "collect the facts",
+        "step_name": "compose_report",
+        "attempts": 1,
+        "output": {"artifact": "report.md"},
+        "retried": False,
+        "tokens": 120,
+        "thread_id": "tf-task_1-r1",
+    }
+    values.update(overrides)
+    return TraceRecord(**values)  # type: ignore[arg-type]
+
+
+class _TempCase(unittest.TestCase):
+    def setUp(self) -> None:
+        # Plain mkdir, not tempfile.TemporaryDirectory: on hardened Windows
+        # setups mkdtemp's 0o700 ACL locks the creating process out again.
+        self.tmp = _TMP_BASE / f"{uuid.uuid4().hex[:10]}"
+        self.tmp.mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class SkillRegistryTests(_TempCase):
+    def test_duplicate_slugs_are_suffixed_not_overwritten(self) -> None:
+        registry = SkillRegistry(self.tmp / "skills")
+        drafts = [
+            SkillDraft(slug="case-a-compose-report", name="A report", description="d", body="# body a"),
+            SkillDraft(slug="case-b-compose-report", name="B report", description="d", body="# body b"),
+        ]
+        registry.install(drafts[0])
+        registry.install(drafts[1])
+        self.assertEqual(registry.active_slugs(), ["case-a-compose-report", "case-b-compose-report"])
+
+    def test_install_writes_octop_skill_format_and_round_trips(self) -> None:
+        registry = SkillRegistry(self.tmp / "skills")
+        draft = ExperienceExtractor(TemplateDistiller()).extract([_record()], limit=1)[0]
+        path = registry.install(draft)
+
+        text = path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("---\nname: "))
+        self.assertIn(draft.description, text)
+        self.assertIn("## Procedure", text)
+        self.assertEqual(draft.provenance["case"], "case-a")
+
+        loaded = registry.load_draft(draft.slug)
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded.slug, draft.slug)
+        self.assertEqual(loaded.provenance["task_id"], "task_1")
+
+    def test_stash_hides_skills_and_restore_brings_them_back(self) -> None:
+        registry = SkillRegistry(self.tmp / "skills")
+        draft = ExperienceExtractor(TemplateDistiller()).extract([_record()], limit=1)[0]
+        registry.install(draft)
+
+        stash = registry.stash(tag="ab")
+        self.assertIsNotNone(stash)
+        self.assertEqual(registry.active_slugs(), [])
+        self.assertTrue(list(stash.rglob("SKILL.md")))
+
+        registry.restore(stash)
+        self.assertEqual(registry.active_slugs(), [draft.slug])
+
+    def test_rollback_moves_skill_to_attic(self) -> None:
+        registry = SkillRegistry(self.tmp / "skills")
+        draft = ExperienceExtractor(TemplateDistiller()).extract([_record()], limit=1)[0]
+        registry.install(draft)
+
+        attic = registry.rollback(draft.slug)
+        self.assertIsNotNone(attic)
+        self.assertTrue(attic.is_dir())
+        self.assertEqual(registry.active_slugs(), [])
+        self.assertFalse(registry.root.joinpath(draft.slug).exists())
+
+
+class DistillParsingTests(unittest.TestCase):
+    def test_parse_skill_json_accepts_fenced_and_bare_shapes(self) -> None:
+        fenced = '```json\n{"skills": [{"slug": "x-y", "name": "X", "description": "d", "body": "# b"}]}\n```'
+        drafts = parse_skill_json(fenced)
+        self.assertEqual(len(drafts), 1)
+        self.assertEqual(drafts[0].slug, "x-y")
+
+        bare = json.dumps([{"slug": "p-q", "name": "P", "description": "d", "body": "# b"}])
+        self.assertEqual(parse_skill_json(bare)[0].slug, "p-q")
+
+        self.assertEqual(parse_skill_json("not json"), [])
+
+
+class SimulatedAbTests(_TempCase):
+    def test_ab_is_deterministic_and_keeps_the_skill(self) -> None:
+        registry = SkillRegistry(self.tmp / "skills")
+        spec = RuntimeSpec(kind="simulated")
+        evolution = run_evolution(
+            get_suite("baseline"),
+            spec,
+            registry=registry,
+            distiller=TemplateDistiller(),
+            runs_root=self.tmp / "runs",
+            log=lambda _line: None,
+        )
+
+        self.assertTrue(evolution.evolved.ok, [r.detail for r in evolution.evolved.results if not r.ok])
+        self.assertEqual(
+            [row.case_id for row in evolution.comparisons],
+            ["crash-recovery", "failure-path", "single-step", "two-step"],
+        )
+        self.assertEqual(len(evolution.skills), 1)
+        self.assertEqual(registry.active_slugs(), [evolution.skills[0].slug])
+
+        # The simulator is deterministic: the same work costs the same tokens.
+        self.assertEqual(evolution.tokens_with, evolution.tokens_without)
+        self.assertEqual(evolution.turns_with, evolution.turns_without)
+        self.assertEqual(evolution.verdict, "NEUTRAL: no measurable change")
+
+        md_path, json_path = write_diff(
+            evolution,
+            suite="baseline",
+            spec=spec,
+            registry=registry,
+            reports_dir=self.tmp / "reports",
+        )
+        md = md_path.read_text(encoding="utf-8")
+        self.assertIn("进化对比报告", md)
+        self.assertIn(evolution.skills[0].slug, md)
+        self.assertIn("模拟器", md)  # the simulated caveat must be stated, not hidden
+        payload = json.loads(json_path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["verdict"], evolution.verdict)
+        self.assertEqual(len(payload["cases"]), 4)
+
+    def test_collect_reads_the_retried_step_from_a_real_ledger(self) -> None:
+        case = next(case for case in get_suite("baseline") if case.case_id == "crash-recovery")
+        run_suite([case], RuntimeSpec(kind="simulated"), self.tmp / "crash", log=lambda _line: None)
+
+        records = collect_from_dirs([self.tmp / "crash" / case.case_id])
+        retried = [record for record in records if record.retried]
+        self.assertTrue(retried)
+        self.assertEqual(retried[0].step_name, "compose_report")
+        self.assertGreaterEqual(retried[0].attempts, 2)

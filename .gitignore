@@ -17,6 +17,9 @@ tmptest/
 # upstream-owned skill sync target (created on first call)
 _builtin_skills/
 
+# rolled-back skills kept for inspection
+.taskforge/
+
 
 # upstream runtime state written into the workspace cwd
 memory.sqlite*

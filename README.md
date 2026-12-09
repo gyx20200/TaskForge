@@ -257,15 +257,58 @@ python -m taskforge.cli eval --suite baseline --runtime octop --name baseline-oc
 
 TaskForge 只需要它的 `.call(prompt, thread_id=...)` 与 checkpoint 暴露；模型、Key、工具、memory 全归你。
 
-## 11. 阶段三的接缝：Skill Evolution（已预留，未实现）
+## 11. 阶段三：Skill Evolution Engine（已实现）
 
-从 `event` 链里挑出"高价值成功轨迹"与"反复失败的坑"，蒸馏成 SKILL.md（`<slug>/SKILL.md` + frontmatter，上游按约定自动发现，**不需要任何注册表**）。硬门禁：每条 Skill 必须自带 eval case 才能发布，且发布前后的对比必须是**同一个 suite 的两次报告 diff**——这正是第 10 节那套指标存在的理由。
+一条闭环，每一步都可审计：
+
+```
+event 主链 ──► ExperienceExtractor ──► 蒸馏 ──► skills/<slug>/SKILL.md
+                    ▲                              │
+                    │                              ▼
+              A/B 报告 ◄── 同一 suite 跑两遍 ◄── 上游 skills 中间件自动装载
+```
+
+**四个判断，决定了这条闭环可信与否：**
+
+1. **baseline 必须真的没有技能。** 进化跑之前先把已有 Skill 整体 stash 到 `.tmp/skills-stash/`，跑完 baseline 再恢复——否则"without-skill"只是自我声明。
+2. **只从 baseline 自己的账本里学。** 提取读的是刚才那轮 `case/ledger.db`，每条 Skill 的 frontmatter 都带 `metadata.taskforge.source_case/source_task/source_step/source_thread`，学到的经验永远能指回它来自哪次执行。
+3. **一次进化只产出一条连贯的经验。** 多用例时选"重试最多"的用例作为课代表（`ab.py::_pick_lesson_case`），而不是把四个任务的过程糅进一份 Procedure。
+4. **装进去、量一遍、不行就撤。** 同一 suite、同一工作区、只差一个 Skill 目录；判定 REGRESSED 时自动把新 Skill 移入 `.taskforge/attic/`，目录里留个尸体供人复查。
+
+**产出物长这样**（`skills/<slug>/SKILL.md`，上游 `skills/` 根按约定自动发现，不需要任何注册表）：
+
+```markdown
+---
+name: "Procedure: crash-recovery"
+description: "Learned from 2 successful step(s) of crash-recovery."
+metadata:
+  taskforge:
+    source_case: "crash-recovery"
+    source_step: "compose_report"
+---
+## When to use
+## Procedure
+## Pitfalls
+```
+
+**跑法**（先模拟器验证管道，再用真模型取证）：
+
+```bash
+python -m taskforge.cli evolve --runtime simulated                    # 秒级，Δ 恒为 0
+python -m taskforge.cli evolve --runtime octop --model <model-id>    # 真模型，看 tokens/turns 的真实变化
+```
+
+`--runtime octop` 时蒸馏交给真实 Agent（`AgentDistiller`，走 `OctopRuntime`，prompt 要求只返回 JSON）；`--runtime simulated` 用确定性的 `TemplateDistiller`，不需要 Key。
+
+**报告** `reports/evolution-diff.md` 包含：学到了什么（含来源）、逐用例 tokens/turns 的 无→有 对比与 Δ、合计、判定、读数须知。判定以 **tokens 为主、turns 为辅**：TOKENS 降且 turns 不增才叫 IMPROVED。
+
+**诚实性声明（报告里会原样出现）**：simulated 是确定性的，加载 Skill 不会改变它的输出，所以 Δ 恒为 0——这只证明流水线能跑通，**不能**证明技能有效。要证明效果，必须 `--runtime octop`；单次 A/B 有模型噪声，方向一致才下结论。
 
 ## 12. 已知缺口（明确不做，避免误读）
 
-* **真实上游 baseline 尚未产出**：本机未安装 `octop-harness`（PyPI 拉取超时）且环境中没有任何模型 API Key。代码路径（`OctopRuntime` + `resolve_agent_factory` + `--agent-factory`）已就绪，跑法见第 10 节。
+* **真实上游 baseline 已产出**（真机 4/4，见 `reports/baseline-octop-*.md`）；安装 `octop-harness` 依赖网络，`--agent-factory` 逃生门保留。
 * 计划是手写的（`two_phase_report_plan`），LLM 自动拆解在后续阶段；planner 返回类型 `PlanSpec` 已固定，替换不改下游。
 * 没有并行步骤调度（依赖是"全部成功才放行"，顺序执行）。
 * 没有取消/暂停的用户入口（状态机里的 `cancelled` 已预留）。
-* 评测目前 4 个用例、单次运行：没有多次重复的方差，也没有 with-skill / without-skill 的配对比较（阶段三补）。
+* 评测目前 4 个用例、单次运行：没有多次重复的方差；A/B 已实现（第 11 节），真机建议多跑几轮取中位数。
 * 单写者假设（见第 7 节），不含分布式锁。

@@ -140,7 +140,7 @@ class SimulatedRuntime:
         }
         path = self.artifacts / "collected.json"
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        return {"artifact": str(path), "facts": len(payload["facts"])}
+        return {"artifact": "collected.json", "facts": len(payload["facts"])}
 
     def _do_compose_report(self, request: StepRequest, thread: Mapping[str, Any]) -> dict[str, Any]:
         collected = self.artifacts / "collected.json"
@@ -151,7 +151,7 @@ class SimulatedRuntime:
         partial = self.artifacts / "report.md.partial"
         if partial.exists():
             partial.unlink()  # the retry finished the job; drop the corpse
-        return {"artifact": str(path), "facts_used": len(facts), "attempt": request.attempt_no}
+        return {"artifact": "report.md", "facts_used": len(facts), "attempt": request.attempt_no}
 
     def _do_generic(self, request: StepRequest) -> dict[str, Any]:
         return {"step": request.step_name, "input": dict(request.step_input), "echo": True}

@@ -497,9 +497,9 @@ class OctopRuntime:
 
     # --------------------------------------------------------------- execution
 
-    def execute(self, request: StepRequest) -> StepResult:
+    def execute(self, request: StepRequest, *, prompt: str | None = None) -> StepResult:
         started = time.perf_counter()
-        result = self.call_raw(request)
+        result = self.call_raw(request, prompt=prompt)
         return self.interpret(request, result, (time.perf_counter() - started) * 1000)
 
     def interpret(self, request: StepRequest, result: Any, duration_ms: float = 0.0) -> StepResult:
@@ -515,14 +515,17 @@ class OctopRuntime:
             duration_ms=int(duration_ms),
         )
 
-    def call_raw(self, request: StepRequest) -> Any:
+    def call_raw(self, request: StepRequest, *, prompt: str | None = None) -> Any:
         """Call upstream and return its *settled* result (the raw object).
 
         Kept public so ``probe --call`` can dump the structure when a version
-        ships a shape we do not recognise.
+        ships a shape we do not recognise. ``prompt`` overrides the default
+        step prompt (used by skill distillation, which is an agent call too).
         """
         agent = self._resolve_agent()
-        prompt = self._prompt_builder(request) if self._prompt_builder else self._default_prompt(request)
+        effective_prompt = prompt or (
+            self._prompt_builder(request) if self._prompt_builder else self._default_prompt(request)
+        )
 
         kwargs: dict[str, Any] = {}
         if self._supports_thread_kwarg(agent):
@@ -531,7 +534,7 @@ class OctopRuntime:
         # ``HarnessAgent.call`` is async in current upstream releases, while a
         # few fakes and older builds return plain values. ``_settle`` makes both
         # behave the same: an attempt is only recorded after the agent is done.
-        return self._settle(agent.call(prompt, **kwargs))
+        return self._settle(agent.call(effective_prompt, **kwargs))
 
     def _settle(self, value: Any) -> Any:
         """Drive coroutines to completion; pass plain values straight through."""
