@@ -23,7 +23,7 @@ from taskforge.modules.evolution import (
     collect_from_dirs,
     run_evolution,
 )
-from taskforge.modules.evolution.distill import parse_skill_json
+from taskforge.modules.evolution.distill import _build_prompt, _sanitize_slug, parse_skill_json
 from taskforge.modules.evolution.report import write_diff
 
 _TMP_BASE = Path(__file__).resolve().parents[1] / ".tmp" / "evolution-tests"
@@ -119,6 +119,33 @@ class DistillParsingTests(unittest.TestCase):
         self.assertEqual(parse_skill_json(bare)[0].slug, "p-q")
 
         self.assertEqual(parse_skill_json("not json"), [])
+
+    def test_slug_sanitizer_makes_names_spec_compliant(self) -> None:
+        self.assertEqual(_sanitize_slug("Two Step!"), "two-step")
+        self.assertEqual(_sanitize_slug("  My_Skill  "), "my-skill")
+        self.assertEqual(_sanitize_slug("中文技能"), "")
+
+    def test_parse_skill_json_sanitizes_noncompliant_fields(self) -> None:
+        drafts = parse_skill_json(
+            json.dumps({"slug": "", "name": "Two Step Recovery", "description": "d", "body": "# b"})
+        )
+        self.assertEqual(drafts[0].slug, "two-step-recovery")
+        self.assertEqual(drafts[0].name, "two-step-recovery")
+
+        # A model that answers a non-ASCII name still yields a valid skill: the
+        # slug becomes the name, because sanitizing the name would leave "".
+        drafts = parse_skill_json(
+            json.dumps({"slug": "retry-first", "name": "重试优先", "description": "d", "body": "# b"})
+        )
+        self.assertEqual(drafts[0].slug, "retry-first")
+        self.assertEqual(drafts[0].name, "retry-first")
+
+    def test_distill_prompt_keeps_its_json_example_verbatim(self) -> None:
+        prompt = _build_prompt([_record()])
+        # A .format()-based fill would try to read `{slug}` and raise KeyError.
+        self.assertIn('"slug": "kebab-case-slug"', prompt)
+        self.assertIn("compose_report", prompt)
+        self.assertNotIn("{digest}", prompt)
 
 
 class SimulatedAbTests(_TempCase):

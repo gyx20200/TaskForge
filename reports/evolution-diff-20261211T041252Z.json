@@ -1,0 +1,110 @@
+{
+  "meta": {
+    "runtime": "simulated",
+    "model": "-",
+    "suite": "baseline",
+    "generated_at": "2026-12-11T12:12:52+08:00",
+    "python": "3.10.22",
+    "platform": "Windows 10",
+    "git_sha": "12e4214",
+    "taskforge": "0.1.0",
+    "skills": [
+      "crash-recovery-compose-report"
+    ],
+    "verdict": "NEUTRAL: no measurable change",
+    "run_dir": ".state\\evolve\\evolve-20261211T121251"
+  },
+  "verdict": "NEUTRAL: no measurable change",
+  "skills": [
+    {
+      "slug": "crash-recovery-compose-report",
+      "name": "Procedure: crash-recovery",
+      "description": "Learned from 2 successful step(s) of crash-recovery.",
+      "provenance": {
+        "case": "crash-recovery",
+        "task_id": "task_01M9HMVJ1WHXRJER33Q3WTKQ20",
+        "step": "compose_report",
+        "attempts": 2,
+        "tokens": 14,
+        "thread_id": "tf-task_01M9HMVJ1WHXRJER33Q3WTKQ20-r1"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "crash-recovery",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 24,
+      "tokens_with": 24,
+      "turns_without": 3,
+      "turns_with": 3,
+      "wall_ms_without": 59,
+      "wall_ms_with": 46
+    },
+    {
+      "case_id": "failure-path",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 10,
+      "tokens_with": 10,
+      "turns_without": 4,
+      "turns_with": 4,
+      "wall_ms_without": 22,
+      "wall_ms_with": 19
+    },
+    {
+      "case_id": "single-step",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 21,
+      "tokens_with": 21,
+      "turns_without": 1,
+      "turns_with": 1,
+      "wall_ms_without": 9,
+      "wall_ms_with": 8
+    },
+    {
+      "case_id": "two-step",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 24,
+      "tokens_with": 24,
+      "turns_without": 2,
+      "turns_with": 2,
+      "wall_ms_without": 26,
+      "wall_ms_with": 23
+    }
+  ],
+  "baseline": {
+    "runtime": "simulated",
+    "model": "-",
+    "cases": 4,
+    "succeeded": 4,
+    "success_rate": 1.0,
+    "turns_avg": 2.5,
+    "tokens_avg": 19.75,
+    "wall_ms_avg": 29.0,
+    "retries_total": 3,
+    "tokens_total": 79,
+    "crash_cases": 1,
+    "recovery_ok": 1,
+    "recovery_rate": 1.0
+  },
+  "evolved": {
+    "runtime": "simulated",
+    "model": "-",
+    "cases": 4,
+    "succeeded": 4,
+    "success_rate": 1.0,
+    "turns_avg": 2.5,
+    "tokens_avg": 19.75,
+    "wall_ms_avg": 24.0,
+    "retries_total": 3,
+    "tokens_total": 79,
+    "crash_cases": 1,
+    "recovery_ok": 1,
+    "recovery_rate": 1.0
+  },
+  "notes": []
+}

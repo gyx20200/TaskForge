@@ -15,8 +15,9 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from typing import Callable, Sequence
+from typing import Any, Callable, Sequence
 
+from .extractor import summarize
 from .types import SkillDraft, TraceRecord, slug_from
 
 _DISTILL_PROMPT = """You are recording a reusable skill for an agent harness.
@@ -31,9 +32,21 @@ what is genuinely reusable. Rules:
 Return ONLY JSON:
 {"slug": "kebab-case-slug", "name": "Human name", "description": "one line", "body": "markdown"}
 
+IMPORTANT: The "slug" field MUST contain only lowercase alphanumeric characters and single hyphens (e.g., "my-skill-name"). Do NOT use spaces or uppercase letters.
+
 Trace:
 {digest}
 """
+
+def _sanitize_slug(raw: str) -> str:
+    """Force a string into a strict kebab-case slug the spec accepts."""
+    if not raw:
+        return ""
+    text = re.sub(r"[\s_]+", "-", raw.lower())
+    # Remove anything that is not a-z, 0-9, or hyphen
+    text = re.sub(r"[^a-z0-9-]", "", text)
+    text = re.sub(r"-+", "-", text)
+    return text.strip("-")
 
 
 class TemplateDistiller:
@@ -42,7 +55,12 @@ class TemplateDistiller:
     def distill(self, records: Sequence[TraceRecord]) -> str:
         retried = next((record for record in records if record.retried), records[0])
         steps = [record.step_name for record in records]
-        slug = slug_from(f"{retried.case_id} {retried.step_name}", fallback="learned-procedure")
+
+        # The trace case id is already kebab-case; sanitize anyway so a future
+        # case id with an underscore or space cannot produce an invalid slug.
+        raw_slug = f"{retried.case_id} {retried.step_name}"
+        slug = _sanitize_slug(raw_slug) or "learned-procedure"
+
         procedure = "\n".join(
             f"{index}. {_describe(record)}" for index, record in enumerate(records[:8], start=1)
         )
@@ -71,12 +89,22 @@ class TemplateDistiller:
         return json.dumps(
             {
                 "slug": slug,
-                "name": f"Procedure: {retried.case_id}",
+                # The spec wants a lowercase id here too, so reuse the slug.
+                "name": slug,
                 "description": f"Learned from {len(steps)} successful step(s) of {retried.case_id}.",
                 "body": body,
             },
             ensure_ascii=False,
         )
+
+
+def _build_prompt(records: Sequence[TraceRecord]) -> str:
+    """Fill the digest slot only.
+
+    ``str.format`` would also try to read the ``{"slug": ...}`` JSON example in
+    the prompt and raise ``KeyError``; a single ``replace`` leaves it verbatim.
+    """
+    return _DISTILL_PROMPT.replace("{digest}", summarize(records))
 
 
 class AgentDistiller:
@@ -89,7 +117,6 @@ class AgentDistiller:
 
     def distill(self, records: Sequence[TraceRecord]) -> str:
         from ...adapters.base import StepRequest
-        from .extractor import summarize
 
         request = StepRequest(
             task_id="distill",
@@ -101,8 +128,7 @@ class AgentDistiller:
             attempt_no=1,
             thread_id=f"tf-distill-{uuid.uuid4().hex[:8]}",
         )
-        prompt = _DISTILL_PROMPT.format(digest=summarize(records))
-        result = self._runtime.execute(request, prompt=prompt)
+        result = self._runtime.execute(request, prompt=_build_prompt(records))
         return str(result.output.get("text", ""))
 
     def close(self) -> None:
@@ -126,18 +152,28 @@ def parse_skill_json(raw: str) -> list[SkillDraft]:
         items = data
     else:
         items = [data]
+    
     drafts: list[SkillDraft] = []
     for item in items:
         if not isinstance(item, dict):
             continue
-        slug = str(item.get("slug") or slug_from(str(item.get("name", ""))))
+
+        raw_name = str(item.get("name") or "")
+        raw_slug = str(item.get("slug") or "")
+        # Slug first, name second; either may be garbage the model invented.
+        slug = _sanitize_slug(raw_slug or raw_name) or "unnamed-skill"
+        # The spec also constrains `name`; fall back to the slug when sanitizing
+        # wipes it out (e.g. a non-ASCII name).
+        name = _sanitize_slug(raw_name) or slug
+
         body = str(item.get("body") or "").strip()
         if not body:
             continue
+
         drafts.append(
             SkillDraft(
                 slug=slug,
-                name=str(item.get("name") or slug),
+                name=name,
                 description=str(item.get("description") or ""),
                 body=body,
                 provenance={"distilled_by": "agent"},
