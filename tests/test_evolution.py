@@ -398,6 +398,19 @@ class GateTests(_TempCase):
         self.assertTrue(outcome.passed)
         self.assertAlmostEqual(outcome.token_ratio or 0, 1.1)
 
+    def test_gate_ratios_are_configurable(self) -> None:
+        spec = GateSpec.for_case("crash-recovery", token_ratio=0.5, turns_ratio=0.9)
+        self.assertEqual(spec.to_dict()["max_token_ratio"], 0.5)
+        self.assertEqual(spec.to_dict()["max_turns_ratio"], 0.9)
+        outcome = evaluate_gate(
+            slug="s",
+            spec=spec,
+            baseline=self._metrics(tokens=40000, turns=3),
+            gate=self._metrics(tokens=40000, turns=3),
+        )
+        self.assertFalse(outcome.passed)
+        self.assertIn("0.5", "；".join(outcome.reasons))
+
     def test_learned_skill_ships_eval_contract_and_report_section(self) -> None:
         registry = SkillRegistry(self.tmp / "skills")
         evolution = run_evolution(

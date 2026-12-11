@@ -361,7 +361,7 @@ python -m taskforge.cli evolve --runtime octop --model <model-id> \
 
 判定三条，任一不满足即拒：结果 ≠ `expect`；`turns` 超过基线 × `max_turns_ratio`；`tokens` 超过基线 × `max_token_ratio`（默认 1.10，给模型噪声留 10% 余量）。基线就是本轮 baseline 已产出的同用例度量，**门禁不额外跑对照**，成本只多一次该用例；被拒的技能连同 `EVAL.json` 一起进 attic，报告里记 `gate REJECTED` 与具体原因，全部被拒时 with-skill 轮不跑、判定为 `NEUTRAL: gate rejected the learned skill`。
 
-为什么放在**安装期**而不是注入期：一个 eval 用例就是一次完整 dispatch（数万 tokens），每次 dispatch 都跑门禁会把"省 token"的技能变成"翻倍成本"。放在安装期则每个候选只付一次，契约同时留档为 `EVAL.json`（不上 `SKILL.md` frontmatter，避免上游 loader 解析风险）。`--no-gate` 保留逃生门（直通 A/B，不写契约）；`--reuse-skill` 模式跳过门禁（技能已被接受过）。报告新增 `| 门禁 | ... |` 行与「安装期门禁（EVAL.json）」小节。
+为什么放在**安装期**而不是注入期：一个 eval 用例就是一次完整 dispatch（数万 tokens），每次 dispatch 都跑门禁会把"省 token"的技能变成"翻倍成本"。放在安装期则每个候选只付一次，契约同时留档为 `EVAL.json`（不上 `SKILL.md` frontmatter，避免上游 loader 解析风险）。默认 1.10 / 1.0 这两个比率可用 `--gate-token-ratio` / `--gate-turns-ratio` 收紧；`reports/gate-demo.md` 是一份被拒示例（`demo/gate_rejection.py` 用真实 `evaluate_gate` 与真实报告 writer 生成，数值为固定的演示值，不消耗模型 token）。`--no-gate` 保留逃生门（直通 A/B，不写契约）；`--reuse-skill` 模式跳过门禁（技能已被接受过）。报告新增 `| 门禁 | ... |` 行与「安装期门禁（EVAL.json）」小节。
 
 **报告** `reports/evolution-diff.md` 包含：学到了什么（含来源）、逐用例 tokens/turns 的 无→有 对比与 Δ、合计、判定、读数须知。判定以 **tokens 为主、turns 为辅**：TOKENS 降且 turns 不增才叫 IMPROVED。
 

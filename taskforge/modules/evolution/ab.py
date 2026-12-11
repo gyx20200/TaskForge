@@ -156,6 +156,8 @@ def run_evolution(
     reuse_skill: str | None = None,
     route_skills: str = "off",
     gate: bool = True,
+    gate_token_ratio: float = 1.10,
+    gate_turns_ratio: float = 1.0,
     log: Callable[[str], None] = print,
 ) -> EvolutionResult:
     """One closed loop: baseline → learn (or reuse) → evolved → judge.
@@ -232,7 +234,12 @@ def run_evolution(
             gate_case = next((case for case in suite_cases if case.case_id == lesson_case), None)
             for draft in ExperienceExtractor(distiller).extract(traces, limit=skill_limit):
                 path = registry.install(draft, overwrite=False)
-                gate_spec = GateSpec.for_case(lesson_case, getattr(gate_case, "expect", "succeeded"))
+                gate_spec = GateSpec.for_case(
+                    lesson_case,
+                    getattr(gate_case, "expect", "succeeded"),
+                    token_ratio=gate_token_ratio,
+                    turns_ratio=gate_turns_ratio,
+                )
                 if not gate:
                     drafts.append(draft)
                     log(f"[evolve] installed skill {draft.slug} → {path} (gate disabled)")

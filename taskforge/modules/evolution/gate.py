@@ -36,8 +36,16 @@ class GateSpec:
     max_turns_ratio: float = 1.0
 
     @classmethod
-    def for_case(cls, case_id: str, expect: str = "succeeded") -> GateSpec:
-        return cls(case=case_id, expect=expect)
+    def for_case(
+        cls,
+        case_id: str,
+        expect: str = "succeeded",
+        *,
+        token_ratio: float = 1.10,
+        turns_ratio: float = 1.0,
+    ) -> GateSpec:
+        """Default contract for a case; ``*_ratio`` flags can tighten it."""
+        return cls(case=case_id, expect=expect, max_token_ratio=token_ratio, max_turns_ratio=turns_ratio)
 
     def to_dict(self) -> dict[str, Any]:
         return {

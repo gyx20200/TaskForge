@@ -1,0 +1,138 @@
+{
+  "meta": {
+    "runtime": "simulated",
+    "model": "-",
+    "suite": "baseline",
+    "generated_at": "2026-12-11T16:00:18+08:00",
+    "python": "3.13.5",
+    "platform": "Windows 11",
+    "git_sha": "d500a95",
+    "taskforge": "0.1.0",
+    "skills": [
+      "crash-recovery-compose-report"
+    ],
+    "verdict": "NEUTRAL: gate rejected the learned skill (with-skill arm not run)",
+    "run_dir": "",
+    "route_mode": "shape",
+    "staged_attempts": 0
+  },
+  "verdict": "NEUTRAL: gate rejected the learned skill (with-skill arm not run)",
+  "skills": [
+    {
+      "slug": "crash-recovery-compose-report",
+      "name": "crash-recovery-compose-report",
+      "description": "Resume a crashed multi-step task and compose the final report in one pass.",
+      "provenance": {
+        "distilled_by": "demo-fixture"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "crash-recovery",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 40120,
+      "tokens_with": 40120,
+      "turns_without": 3,
+      "turns_with": 3,
+      "wall_ms_without": 14400,
+      "wall_ms_with": 14400
+    },
+    {
+      "case_id": "failure-path",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 12300,
+      "tokens_with": 12300,
+      "turns_without": 4,
+      "turns_with": 4,
+      "wall_ms_without": 19200,
+      "wall_ms_with": 19200
+    },
+    {
+      "case_id": "single-step",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 8900,
+      "tokens_with": 8900,
+      "turns_without": 1,
+      "turns_with": 1,
+      "wall_ms_without": 4800,
+      "wall_ms_with": 4800
+    },
+    {
+      "case_id": "two-step",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 23450,
+      "tokens_with": 23450,
+      "turns_without": 2,
+      "turns_with": 2,
+      "wall_ms_without": 9600,
+      "wall_ms_with": 9600
+    }
+  ],
+  "baseline": {
+    "runtime": "simulated",
+    "model": "",
+    "cases": 4,
+    "succeeded": 4,
+    "success_rate": 1.0,
+    "turns_avg": 2.5,
+    "tokens_avg": 21192.5,
+    "wall_ms_avg": 12000.0,
+    "retries_total": 0,
+    "tokens_total": 84770,
+    "crash_cases": 0,
+    "recovery_ok": 0,
+    "recovery_rate": null
+  },
+  "evolved": {
+    "runtime": "simulated",
+    "model": "",
+    "cases": 4,
+    "succeeded": 4,
+    "success_rate": 1.0,
+    "turns_avg": 2.5,
+    "tokens_avg": 21192.5,
+    "wall_ms_avg": 12000.0,
+    "retries_total": 0,
+    "tokens_total": 84770,
+    "crash_cases": 0,
+    "recovery_ok": 0,
+    "recovery_rate": null
+  },
+  "gate": [
+    {
+      "slug": "crash-recovery-compose-report",
+      "spec": {
+        "case": "crash-recovery",
+        "expect": "succeeded",
+        "samples": 1,
+        "max_token_ratio": 1.1,
+        "max_turns_ratio": 1.0
+      },
+      "passed": false,
+      "status": "succeeded",
+      "baseline_tokens": 40120,
+      "gate_tokens": 47860,
+      "baseline_turns": 3,
+      "gate_turns": 4,
+      "reasons": [
+        "turns 4 > 基线 3×1",
+        "tokens 47860 = 基线 40120 的 1.19× > 1.1×"
+      ]
+    }
+  ],
+  "notes": [
+    "gate REJECTED（turns 4 > 基线 3×1；tokens 47860 = 基线 40120 的 1.19× > 1.1×） for crash-recovery-compose-report",
+    "gate rejected crash-recovery-compose-report; moved to C:\\Users\\Username\\Documents\\deepseek-harness\\default-workspace\\taskforge\\.tmp\\gate-demo\\.taskforge\\attic\\crash-recovery-compose-report-20261211T160018",
+    "no candidate skill survived the gate; the with-skill arm was not run",
+    "demo fixture: metrics are fixed demo values; verdict and reasons come from the real evaluate_gate contract (1.10x tokens / 1.0x turns)"
+  ],
+  "route": {
+    "mode": "shape",
+    "events": []
+  }
+}

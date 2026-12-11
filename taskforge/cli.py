@@ -335,6 +335,11 @@ def cmd_evolve(args: argparse.Namespace) -> int:
         print(f"[evolve] route-skills={args.route_skills}: evolved arm sees skills only on qualifying dispatches")
     if not args.gate:
         print("[evolve] gate disabled (--no-gate): distilled skills go straight to the A/B arm")
+    elif args.gate_token_ratio != 1.10 or args.gate_turns_ratio != 1.0:
+        print(
+            f"[evolve] gate ratios: tokens≤{args.gate_token_ratio:g}× "
+            f"turns≤{args.gate_turns_ratio:g}× the case baseline"
+        )
     if args.cases:
         print(f"[evolve] cases={','.join(case.case_id for case in suite_cases)}")
     try:
@@ -349,6 +354,8 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             reuse_skill=args.reuse_skill or None,
             route_skills=args.route_skills,
             gate=args.gate,
+            gate_token_ratio=args.gate_token_ratio,
+            gate_turns_ratio=args.gate_turns_ratio,
         )
     finally:
         close = getattr(distiller, "close", None)
@@ -479,6 +486,20 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_false",
         default=True,
         help="skip the install-time gate; distilled skills go straight to the A/B arm",
+    )
+    evo.add_argument(
+        "--gate-token-ratio",
+        type=float,
+        default=1.10,
+        metavar="RATIO",
+        help="gate rejects a skill whose tokens exceed RATIO × its case baseline (default 1.10)",
+    )
+    evo.add_argument(
+        "--gate-turns-ratio",
+        type=float,
+        default=1.0,
+        metavar="RATIO",
+        help="gate rejects a skill whose turns exceed RATIO × its case baseline (default 1.0)",
     )
     evo.add_argument(
         "--cases",
