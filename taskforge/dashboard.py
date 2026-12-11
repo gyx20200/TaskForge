@@ -41,27 +41,27 @@ def collect_dashboard(
     }
 
 
-def render_html(data: dict[str, Any], *, title: str = "TaskForge Dashboard") -> str:
+def render_html(data: dict[str, Any], *, title: str = "TaskForge 数据看板") -> str:
     """Render the dict from :func:`collect_dashboard` as one HTML document."""
     parts = [
         "<!DOCTYPE html>",
-        '<html lang="en"><head><meta charset="utf-8">',
+        '<html lang="zh-CN"><head><meta charset="utf-8">',
         f"<title>{_esc(title)}</title>",
         "<style>" + _STYLE + "</style>",
         "</head><body>",
         f'<header><h1>{_esc(title)}</h1>',
-        f'<p class="muted">generated {_esc(data["generated_at"])} · '
-        f'{len(data["reports"])} report(s) from <code>{_esc(data["reports_dir"])}</code></p>',
+        f'<p class="muted">生成于 {_esc(data["generated_at"])} · '
+        f'共 {len(data["reports"])} 份报告（来源 <code>{_esc(data["reports_dir"])}</code>）</p>',
         "</header>",
         _summary_strip(data["summary"]),
         _tasks_section(data["tasks"]),
         _skills_section(data["skills"]),
-        '<h2>Reports</h2>',
+        "<h2>实验报告详情</h2>",
     ]
     parts.extend(_report_card(report) for report in data["reports"])
     parts.append(
-        '<footer class="muted">Read-only view: reports are parsed from JSON, tasks from '
-        "the ledger (opened read-only). Nothing on this page writes state.</footer>"
+        '<footer class="muted">只读视图：报告解析自 JSON，任务读取自账本（只读打开）。'
+        "本页不写入任何状态。</footer>"
     )
     parts.append("</body></html>")
     return "\n".join(parts)
@@ -162,10 +162,10 @@ def _summary(reports: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _load_tasks(db_path: str | Path | None) -> dict[str, Any]:
     if not db_path:
-        return {"available": False, "reason": "no ledger path given", "tasks": []}
+        return {"available": False, "reason": "未提供账本路径", "tasks": []}
     path = Path(db_path)
     if not path.exists():
-        return {"available": False, "reason": f"ledger not found: {path}", "tasks": []}
+        return {"available": False, "reason": f"账本文件不存在：{path}", "tasks": []}
     try:
         conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
         try:
@@ -193,7 +193,7 @@ def _load_tasks(db_path: str | Path | None) -> dict[str, Any]:
         finally:
             conn.close()
     except sqlite3.Error as exc:  # empty file / different schema — degrade, don't crash
-        return {"available": False, "reason": f"ledger unreadable: {exc}", "tasks": []}
+        return {"available": False, "reason": f"账本无法读取：{exc}", "tasks": []}
     return {
         "available": True,
         "reason": "",
@@ -270,11 +270,11 @@ def _summary_strip(summary: dict[str, Any]) -> str:
         + "".join(
             f'<div class="stat"><b>{value}</b><span>{label}</span></div>'
             for label, value in (
-                ("reports", summary.get("reports", 0)),
-                ("improved", summary.get("IMPROVED", 0)),
-                ("regressed", summary.get("REGRESSED", 0)),
-                ("neutral", summary.get("NEUTRAL", 0)),
-                ("gate rejected", summary.get("gate_rejected", 0)),
+                ("报告总数", summary.get("reports", 0)),
+                ("改进 (IMPROVED)", summary.get("IMPROVED", 0)),
+                ("退化 (REGRESSED)", summary.get("REGRESSED", 0)),
+                ("持平 (NEUTRAL)", summary.get("NEUTRAL", 0)),
+                ("门禁拒绝", summary.get("gate_rejected", 0)),
             )
         )
         + "</section>"
@@ -283,7 +283,7 @@ def _summary_strip(summary: dict[str, Any]) -> str:
 
 def _tasks_section(tasks: dict[str, Any]) -> str:
     if not tasks.get("available"):
-        return f'<p class="muted">Ledger: {_esc(tasks.get("reason") or "unavailable")}</p>'
+        return f'<p class="muted">账本：{_esc(tasks.get("reason") or "不可用")}</p>'
     rows = "".join(
         "<tr>"
         f"<td><code>{_esc(task['task_id'])}</code></td>"
@@ -296,10 +296,10 @@ def _tasks_section(tasks: dict[str, Any]) -> str:
         for task in tasks["tasks"]
     )
     if not rows:
-        return '<p class="muted">Ledger: no tasks yet.</p>'
+        return '<p class="muted">账本：暂无任务。</p>'
     return (
-        "<h2>Tasks</h2><table><thead><tr><th>task</th><th>title</th><th>status</th>"
-        "<th>steps</th><th>attempts</th><th>updated</th></tr></thead><tbody>"
+        "<h2>任务运行状态</h2><table><thead><tr><th>任务</th><th>标题</th><th>状态</th>"
+        "<th>步骤</th><th>尝试次数</th><th>更新时间</th></tr></thead><tbody>"
         + rows
         + "</tbody></table>"
     )
@@ -308,7 +308,7 @@ def _tasks_section(tasks: dict[str, Any]) -> str:
 def _skills_section(skills: dict[str, Any]) -> str:
     cards = "".join(
         f'<div class="skill"><b>{_esc(skill["slug"])}</b>'
-        + (f'<span class="attic">attic: {len(skill["attic"])}</span>' if skill["attic"] else "")
+        + (f'<span class="attic">归档 {len(skill["attic"])}</span>' if skill["attic"] else "")
         + f'<p>{_esc(skill["description"][:240])}</p></div>'
         for skill in skills.get("installed") or []
     )
@@ -319,9 +319,9 @@ def _skills_section(skills: dict[str, Any]) -> str:
     if not cards and not learned:
         return ""
     return (
-        "<h2>Skills</h2>"
+        "<h2>经验技能库</h2>"
         + (f'<div class="skills">{cards}</div>' if cards else "")
-        + (f'<p class="muted">learned in reports:</p><ul>{learned}</ul>' if learned else "")
+        + (f'<p class="muted">在以下报告中提取/验证：</p><ul>{learned}</ul>' if learned else "")
     )
 
 
@@ -332,9 +332,9 @@ def _report_card(report: dict[str, Any]) -> str:
         for part in (
             report.get("runtime"),
             report.get("model"),
-            f'suite {report.get("suite")}' if report.get("suite") else None,
-            f'route {report["route_mode"]}',
-            f'reused {report.get("reused_skill")}' if report.get("reused_skill") else None,
+            f'用例集 {report.get("suite")}' if report.get("suite") else None,
+            f'技能注入 {_route_label(report["route_mode"])}',
+            f'复用 {report.get("reused_skill")}' if report.get("reused_skill") else None,
             report.get("generated_at"),
         )
         if part
@@ -351,7 +351,7 @@ def _report_card(report: dict[str, Any]) -> str:
         parts.append(_route_block(report["route_events"]))
     if report["skills"]:
         parts.append(
-            '<p class="muted">learned: '
+            '<p class="muted">本轮学习/使用的技能：'
             + ", ".join(_esc(str(skill.get("slug"))) for skill in report["skills"])
             + "</p>"
         )
@@ -366,11 +366,11 @@ def _totals_row(totals: dict[str, Any]) -> str:
     sign = "+" if (totals["delta_tokens"] or 0) > 0 else ""
     return (
         '<div class="totals">'
-        f'<div><span>baseline</span><b>{_num(totals["baseline_tokens"])}</b></div>'
-        f'<div><span>evolved</span><b>{_num(totals["evolved_tokens"])}</b></div>'
-        f'<div class="{_delta_class(pct)}"><span>Δ tokens</span>'
+        f'<div><span>基线（无技能）</span><b>{_num(totals["baseline_tokens"])}</b></div>'
+        f'<div><span>进化（有技能）</span><b>{_num(totals["evolved_tokens"])}</b></div>'
+        f'<div class="{_delta_class(pct)}"><span>Token 变化</span>'
         f'<b>{sign}{_num(totals["delta_tokens"])} ({sign}{pct}%)</b></div>'
-        f'<div><span>turns</span><b>{totals["baseline_turns"]} → {totals["evolved_turns"]}</b></div>'
+        f'<div><span>轮次</span><b>{totals["baseline_turns"]} → {totals["evolved_turns"]}</b></div>'
         "</div>"
     )
 
@@ -383,8 +383,8 @@ def _case_bars(cases: list[dict[str, Any]]) -> str:
             f'<div class="case"><div class="case-id"><code>{_esc(case["case_id"])}</code>'
             f'<span class="{_delta_class(case["delta_pct"])}">'
             f'{_sign(case["delta_tokens"])}{_num(case["delta_tokens"])}</span></div>'
-            + _bar(case["tokens_without"], peak, "baseline", "gray")
-            + _bar(case["tokens_with"], peak, "evolved", "green" if case["delta_tokens"] <= 0 else "red")
+            + _bar(case["tokens_without"], peak, "基线", "gray")
+            + _bar(case["tokens_with"], peak, "进化", "green" if case["delta_tokens"] <= 0 else "red")
             + "</div>"
         )
     return '<div class="cases">' + "".join(rows) + "</div>"
@@ -403,23 +403,24 @@ def _gate_block(gates: list[dict[str, Any]]) -> str:
     rows = []
     for gate in gates:
         reasons = gate.get("reasons") or []
+        passed = bool(gate.get("passed"))
         rows.append(
-            f'<div class="gate {_gate_class(bool(gate.get("passed")))}">'
-            f'<b>{_esc(str(gate.get("slug")))}</b> — {_esc(str(gate.get("passed") and "passed" or "rejected"))}'
+            f'<div class="gate {_gate_class(passed)}">'
+            f'<b>{_esc(str(gate.get("slug")))}</b> — {_esc("通过" if passed else "拒绝")}'
             f'<p>{_esc(str(gate.get("headline") or ""))}</p>'
             + ("<ul>" + "".join(f"<li>{_esc(str(r))}</li>" for r in reasons) + "</ul>" if reasons else "")
             + "</div>"
         )
-    return '<div class="gates"><h4>Install-time gate</h4>' + "".join(rows) + "</div>"
+    return '<div class="gates"><h4>安装期门禁</h4>' + "".join(rows) + "</div>"
 
 
 def _route_block(events: list[dict[str, Any]]) -> str:
     items = "".join(
-        f'<li><code>{_esc(str(event.get("case")))}</code> · step <code>{_esc(str(event.get("step")))}</code>'
-        f' · attempt {event.get("attempt")} · staged {_esc(", ".join(event.get("staged") or []))}</li>'
+        f'<li><code>{_esc(str(event.get("case")))}</code> · 步骤 <code>{_esc(str(event.get("step")))}</code>'
+        f' · 第 {event.get("attempt")} 次 · 注入 {_esc(", ".join(event.get("staged") or []))}</li>'
         for event in events
     )
-    return '<div class="route"><h4>Routing</h4><ul>' + items + "</ul></div>"
+    return '<div class="route"><h4>技能路由</h4><ul>' + items + "</ul></div>"
 
 
 # --------------------------------------------------------------------------- #
@@ -427,7 +428,7 @@ def _route_block(events: list[dict[str, Any]]) -> str:
 # --------------------------------------------------------------------------- #
 def _verdict_badge(report: dict[str, Any]) -> str:
     if not report.get("verdict"):
-        return '<span class="badge muted">baseline</span>'
+        return '<span class="badge muted">基线</span>'
     return _badge(report["verdict_kind"])
 
 
@@ -474,10 +475,33 @@ def _esc(value: Any) -> str:
     return html.escape(str(value if value is not None else ""))
 
 
+_VERDICT_LABELS = {"IMPROVED": "改进", "REGRESSED": "退化", "NEUTRAL": "持平"}
+_STATUS_LABELS = {
+    "succeeded": "成功",
+    "failed": "失败",
+    "running": "运行中",
+    "interrupted": "中断",
+    "queued": "排队中",
+    "planning": "规划中",
+    "cancelled": "已取消",
+}
+_ROUTE_LABELS = {
+    "off": "全部调用",
+    "shape": "多步/重试任务",
+    "late": "第二次调度起",
+    "retry": "仅重试时",
+}
+
+
+def _route_label(mode: Any) -> str:
+    return _ROUTE_LABELS.get(str(mode), str(mode))
+
+
 def _badge(text: str) -> str:
-    kind = _verdict_kind(text) if text in _VERDICT_KINDS else text
+    kind = _verdict_kind(text)
     css = {"IMPROVED": "good", "REGRESSED": "bad", "NEUTRAL": "muted"}.get(kind, "muted")
-    return f'<span class="badge {css}">{_esc(text)}</span>'
+    label = _VERDICT_LABELS.get(kind) or _STATUS_LABELS.get(str(text), str(text))
+    return f'<span class="badge {css}">{_esc(label)}</span>'
 
 
 _STYLE = """

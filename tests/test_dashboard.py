@@ -115,6 +115,19 @@ class CollectTests(_TempCase):
         self.assertEqual(report["route_mode"], "shape")
         self.assertEqual(report["route_events"][0]["staged"], ["k"])
 
+    def test_page_chrome_is_chinese(self) -> None:
+        self._evolution(
+            "localized",
+            "REGRESSED: more tokens and no fewer turns",
+            [{"case_id": "a", "tokens_without": 100, "tokens_with": 150, "turns_without": 1, "turns_with": 1}],
+            gate=[{"slug": "leak", "passed": False, "headline": "h", "reasons": ["tokens 150 > 110"]}],
+        )
+        page = render_html(collect_dashboard(self.reports))
+        for text in ("TaskForge 数据看板", "报告总数", "实验报告详情", "基线（无技能）", "Token 变化", "安装期门禁"):
+            self.assertIn(text, page)
+        self.assertIn("退化", page)
+        self.assertIn("拒绝", page)
+
 
 class LedgerTests(_TempCase):
     def _ledger(self, title: str = "Demo task") -> Path:
@@ -158,8 +171,8 @@ class LedgerTests(_TempCase):
     def test_missing_ledger_degrades(self) -> None:
         data = collect_dashboard(self.reports, self.root / "nope.db")
         self.assertFalse(data["tasks"]["available"])
-        self.assertIn("not found", data["tasks"]["reason"])
-        self.assertIn("Ledger:", render_html(data))
+        self.assertIn("不存在", data["tasks"]["reason"])
+        self.assertIn("账本", render_html(data))
 
     def test_page_escapes_html(self) -> None:
         db = self._ledger(title="<script>alert(1)</script>")
