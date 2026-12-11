@@ -1,0 +1,98 @@
+{
+  "meta": {
+    "runtime": "octop:default-model",
+    "model": "-",
+    "suite": "baseline",
+    "generated_at": "2026-12-11T15:25:20+08:00",
+    "python": "3.12.16",
+    "platform": "Windows 11",
+    "git_sha": "8de98fa",
+    "taskforge": "0.1.0",
+    "skills": [
+      "crash-recovery-step-resume"
+    ],
+    "reused_skill": "crash-recovery-step-resume",
+    "verdict": "IMPROVED: fewer tokens and no more turns",
+    "run_dir": ".state\\evolve-cr-late2\\evolve-20261211T152338",
+    "route_mode": "late",
+    "staged_attempts": 1
+  },
+  "verdict": "IMPROVED: fewer tokens and no more turns",
+  "skills": [
+    {
+      "slug": "crash-recovery-step-resume",
+      "name": "crash-recovery-step-resume",
+      "description": "在进程被杀后重启时，先校验并复用上一次尝试已落盘的产物，避免重复步骤和重复副作用。",
+      "provenance": {
+        "case": "crash-recovery",
+        "task_id": "task_01M9HQQH1C82P8XZ7ZFS81F00F",
+        "step": "compose_report",
+        "thread_id": "tf-task_01M9HQQH1C82P8XZ7ZFS81F00F-r1"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "crash-recovery",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 98510,
+      "tokens_with": 54573,
+      "turns_without": 3,
+      "turns_with": 3,
+      "wall_ms_without": 67774,
+      "wall_ms_with": 34093
+    }
+  ],
+  "baseline": {
+    "runtime": "octop:default-model",
+    "model": "-",
+    "cases": 1,
+    "succeeded": 1,
+    "success_rate": 1.0,
+    "turns_avg": 3.0,
+    "tokens_avg": 98510.0,
+    "wall_ms_avg": 67774.0,
+    "retries_total": 1,
+    "tokens_total": 98510,
+    "crash_cases": 1,
+    "recovery_ok": 1,
+    "recovery_rate": 1.0
+  },
+  "evolved": {
+    "runtime": "octop:default-model",
+    "model": "-",
+    "cases": 1,
+    "succeeded": 1,
+    "success_rate": 1.0,
+    "turns_avg": 3.0,
+    "tokens_avg": 54573.0,
+    "wall_ms_avg": 34093.0,
+    "retries_total": 1,
+    "tokens_total": 54573,
+    "crash_cases": 1,
+    "recovery_ok": 1,
+    "recovery_rate": 1.0
+  },
+  "gate": [],
+  "notes": [
+    "pre-existing skills stashed to C:\\Users\\Username\\Documents\\deepseek-harness\\default-workspace\\taskforge\\.tmp\\skills-stash\\20261211T152338-ab",
+    "reused pre-existing skill 'crash-recovery-step-resume'; no distillation this round",
+    "install-time gate skipped in reuse mode: the skill was already accepted",
+    "skill injection routed (late): a dispatch only sees skills when the route says the lesson applies (stash: C:\\Users\\Username\\Documents\\deepseek-harness\\default-workspace\\taskforge\\.taskforge-skill-stash)"
+  ],
+  "route": {
+    "mode": "late",
+    "events": [
+      {
+        "case": "crash-recovery",
+        "step": "compose_report",
+        "attempt": 2,
+        "thread": "tf-task_01M9HZTZAYJX0D4ABDAQ3VMNMX-r1",
+        "staged": [
+          "crash-recovery-step-resume"
+        ]
+      }
+    ]
+  }
+}

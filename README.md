@@ -316,20 +316,29 @@ python -m taskforge.cli evolve --runtime octop --model <model-id> \
 
 | 模式 | 规则 | 适用场景 |
 |---|---|---|
-| `off` | 对所有 dispatch 注入（保持上游默认，作为对照） | 复现原始实验 |
-| `shape` | 多步计划 / 已进入重试的计划注入；单步首试不注入 | 推荐起点：保收益、清单步污染 |
-| `late` | 同一线程的第二次 dispatch 起注入（拿到续跑证据才注入） | shape 的严格版 |
+| `shape` | 多步计划 / 已进入重试的计划注入；单步首试不注入 | **默认**（定点配对采样的胜者） |
+| `off` | 对所有 dispatch 注入（上游默认行为） | 对照 / 复现原始实验 |
+| `late` | 同一线程的第二次 dispatch 起注入（拿到续跑证据才注入） | 已用数据否决，仅留作对照 |
 | `retry` | 仅 `attempt_no > 1` 注入 | 最保守；会漏掉 two-step 靠"续跑"获得的收益 |
 
 ```bash
 python -m taskforge.cli evolve --runtime octop --model <model-id> \
   --reuse-skill crash-recovery-step-resume \
-  --route-skills shape --runs .state/evolve-route1 --name route-run1
+  --runs .state/evolve-route1 --name route-run1
 ```
+
+`--route-skills` 默认已是 `shape`；要复现上游默认注入行为用 `--route-skills off`。
 
 报告多一行 `| 技能注入 | 多步/重试任务（shape 路由） |`，JSON 里有 `route` 段（逐 dispatch 的 staged 技能），可以审计"哪一步真的看到了技能"。路由只改变 with-skill 轮"谁看到 skills/"，对比逻辑一行未动——它是控制变量，不是收益来源。
 
-**shape 实测（3 轮，报告 `reports/route-run*.md`）**：`two-step` 三轮全降（-34.6% / -43.0% / -6.3%）；`single-step` 因不注入技能，三轮 Δ 为 +8.5k / -5.1k / +3.8k——**这就是纯模型底噪（±8.5k）**，说明早期把单步波动全算作"技能污染"是高估；`crash-recovery` 前两轮大降（-21.5% / -38.8%），第三轮在**第一步（规划/取数）**上 47k→88k 暴涨，而恢复步骤本身三轮都更便宜——高方差定位在"注入技能后的规划步骤"，不是恢复步骤。要看单例分布时用 `--cases` 定点重采样（如 `--cases crash-recovery` 跑 5 轮/arm），不要用整轮合计下结论。
+**shape vs late 定点配对采样（`--cases crash-recovery`，报告 `reports/cr-shape*.md` / `reports/cr-late*.md`）**：
+
+| 模式 | 轮次 | Δtokens（crash-recovery） | 中位数 |
+|---|---|---|---|
+| `shape` | 5 | -120 / -38,085 / -1,523 / -40,167 / -14,361 | **-14,361**（5/5 为负） |
+| `late` | 3 | +1,580 / -43,937 / +5,688 | **+1,580**（2 正 1 负） |
+
+结论：**保留 shape，放弃 late，shape 设为默认**。late 在第一步不注入，反而丢掉了 `collect_data` 里"技能提供了取数捷径"的那部分收益；此前 route-run3 的 +38.5k 暴涨经配对采样证实是**模型随机性**（同一用例的 baseline 本身就到过 100k 量级），不是注入导致。单步用例在 shape 下不注入，其 ±5k–8.5k 的 Δ 就是纯底噪（route 三轮实测），不再算作"技能污染"。要看单例分布时用 `--cases` 定点重采样（如 `--cases crash-recovery` 跑 5 轮/arm），不要用整轮合计下结论。
 
 **安装期门禁（硬门禁，默认开启）**：一个技能在进入 with-skill 轮之前，必须先在**它自己的来源用例**上跑赢门禁——否则直接进 `.taskforge/attic`，根本不给它污染 A/B 的机会。门禁契约是技能目录里的 sidecar：
 
@@ -353,6 +362,6 @@ python -m taskforge.cli evolve --runtime octop --model <model-id> \
 * 没有并行步骤调度（依赖是"全部成功才放行"，顺序执行）。
 * 没有取消/暂停的用户入口（状态机里的 `cancelled` 已预留）。
 * 评测目前 4 个用例、单次运行：没有多次重复的方差；A/B 已实现（第 11 节），`--reuse-skill` 可把同一份技能复测多轮，真机结论以多轮方向为准。
-* 技能注入路由（`--route-skills`）只按"计划步数 / 派发顺序 / 是否重试"判断，不做语义分类；frontmatter 触发条件或轻量分类器是后续增强。
+* 技能注入路由（`--route-skills`）只按"计划步数 / 派发顺序 / 是否重试"判断，不做语义分类；`late` 已被定点采样否决，保留为对照；frontmatter 触发条件或轻量分类器是后续增强。
 * 门禁（`EVAL.json`）每个技能只跑来源用例 1 次（`samples: 1`），不做多采样统计；语义级"这条经验是否适用于当前任务"仍靠路由/后续分类器，不靠门禁。
 * 单写者假设（见第 7 节），不含分布式锁。

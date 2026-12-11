@@ -455,10 +455,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evo.add_argument(
         "--route-skills",
-        default="off",
+        default="shape",
         choices=("off", "shape", "late", "retry"),
-        help="when the evolved arm sees skills: off=every attempt, shape=multi-step/retry tasks, "
-        "late=second dispatch on or retry, retry=failed-then-retried attempts only",
+        help="when the evolved arm sees skills (default: shape). off=every attempt (upstream default), "
+        "shape=multi-step/retry tasks, late=second dispatch on or retry, retry=failed-then-retried only",
     )
     evo.add_argument("--skills-dir", default="skills", help="where learned skills live (default skills/)")
     evo.add_argument(

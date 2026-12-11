@@ -442,3 +442,11 @@ class GateTests(_TempCase):
         self.assertEqual(evolution.gates, [])
         self.assertEqual(len(evolution.skills), 1)
         self.assertFalse((registry.root / evolution.skills[0].slug / "EVAL.json").exists())
+
+
+class RouteDefaultTests(unittest.TestCase):
+    def test_cli_defaults_to_shape_routing(self) -> None:
+        from taskforge.cli import build_parser
+
+        self.assertEqual(build_parser().parse_args(["evolve"]).route_skills, "shape")
+        self.assertEqual(build_parser().parse_args(["evolve", "--route-skills", "off"]).route_skills, "off")
