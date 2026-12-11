@@ -398,6 +398,18 @@ def cmd_evolve(args: argparse.Namespace) -> int:
     return 0 if evolution.evolved.ok else 1
 
 
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    from .dashboard import write_dashboard
+
+    out = write_dashboard(args.out, reports_dir=args.reports, db_path=args.db, skills_dir=args.skills_dir)
+    print(f"dashboard: {out}")
+    if args.open:
+        import webbrowser
+
+        webbrowser.open(out.resolve().as_uri())
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="taskforge", description="TaskForge CLI (phase 1: TaskRun Manager)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -479,6 +491,14 @@ def build_parser() -> argparse.ArgumentParser:
     evo.add_argument("--reports", default=DEFAULT_REPORTS, help=f"report dir (default {DEFAULT_REPORTS})")
     evo.add_argument("--name", default="evolution-diff", help="report file stem")
     evo.set_defaults(func=cmd_evolve)
+
+    dash = sub.add_parser("dashboard", help="render a static HTML dashboard over reports/ and the ledger")
+    dash.add_argument("--reports", default=DEFAULT_REPORTS, help=f"report dir (default {DEFAULT_REPORTS})")
+    dash.add_argument("--db", default=None, help="ledger to show (default: none)")
+    dash.add_argument("--skills-dir", default="skills", help="installed skills (default skills/)")
+    dash.add_argument("--out", default="reports/dashboard.html", help="output file (default reports/dashboard.html)")
+    dash.add_argument("--open", action="store_true", help="open the generated page in the default browser")
+    dash.set_defaults(func=cmd_dashboard)
     return parser
 
 

@@ -13,6 +13,7 @@ __pycache__/
 demo/.state/
 demo/.work/
 tmptest/
+reports/dashboard.html
 
 # upstream-owned skill sync target (created on first call)
 _builtin_skills/

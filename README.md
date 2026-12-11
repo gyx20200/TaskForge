@@ -37,7 +37,11 @@ $env:TASKFORGE_AGENT_FACTORY="my_agent:build_agent"   # 可选：你已能成功
 python -m taskforge.cli eval --suite baseline --runtime octop --model <model-id> --name baseline-octop
 
 python demo/two_phase_crash.py                         # 端到端演示（开进程、真 kill、真重启、逐条断言）
-python -m unittest discover -t . -s tests -v           # 11 个测试
+
+# 演示看板：把 reports/*.json + 账本折叠成一个自包含 HTML（只读、零依赖）
+python -m taskforge.cli dashboard --reports reports --db .state/taskforge.db --open
+
+python -m unittest discover -t . -s tests -v           # 51 个测试
 ```
 
 `demo/two_phase_crash.py` 的真实输出（截取）：
@@ -93,12 +97,20 @@ taskforge/
 │   │   │   ├── runtime.py    #     simulated / octop 选择 + CrashRuntime 故障包装
 │   │   │   ├── metrics.py    #     只从 event 主链折叠出指标，可从 event_id=0 复现
 │   │   │   └── report.py     #     固定列的 Markdown baseline（两次运行可直接 diff）
-│   │   └── skilleco/         #   阶段三：占位，只读事件主链
+│   │   └── evolution/        #   阶段三：经验蒸馏、注册、路由、门禁、A/B
+│   │       ├── extractor.py  #     只读事件主链，折叠 trace 并摘要
+│   │       ├── distill.py    #     trace -> SKILL.md（离线模板 / 真机 Agent）
+│   │       ├── registry.py   #     install / attic 回滚 / stash
+│   │       ├── router.py     #     按任务形态注入（shape 默认）
+│   │       ├── gate.py       #     EVAL.json 三判据安装期门禁
+│   │       ├── ab.py         #     baseline -> 学习 -> 门禁 -> with-skill -> 判定
+│   │       └── report.py     #     evolution-diff.md
 │   ├── worker.py             # boot(恢复) -> submit(落计划) -> drive(claim/dispatch/close)
-│   └── cli.py                # run / status / eval / probe
+│   ├── dashboard.py          # 只读静态看板：reports/*.json + 账本 -> 单文件 HTML
+│   └── cli.py                # run / status / eval / evolve / dashboard / probe
 ├── demo/two_phase_crash.py   # 真进程 + 真 SIGKILL 的端到端演示
-├── reports/                  # 生成的 baseline 报告（可提交、可 diff）
-└── tests/                    # 状态机 + 恢复语义 + 幂等性 + 评测指标
+├── reports/                  # 生成的 baseline / A-B 报告（可提交、可 diff）
+└── tests/                    # 状态机 + 恢复 + 评测 + 进化闭环 + 看板
 ```
 
 ## 4. 统一事件主链（The Single Spine）
@@ -355,7 +367,23 @@ python -m taskforge.cli evolve --runtime octop --model <model-id> \
 
 **诚实性声明（报告里会原样出现）**：simulated 是确定性的，加载 Skill 不会改变它的输出，所以 Δ 恒为 0——这只证明流水线能跑通，**不能**证明技能有效。要证明效果，必须 `--runtime octop`；单次 A/B 有模型噪声，方向一致才下结论。
 
-## 12. 已知缺口（明确不做，避免误读）
+## 12. 演示看板（只读静态页）
+
+`python -m taskforge.cli dashboard` 把 `reports/*.json` 与（可选）账本折叠成一个自包含 HTML 文件，不启服务、不装依赖：
+
+* **A/B 报告卡**：判定徽章（IMPROVED/REGRESSED/NEUTRAL）、合计 Δ tokens/Δ%、逐用例 CSS 条形对比（baseline 灰、evolved 绿=降、红=涨）、turns 变化；
+* **安装期门禁**：被拒技能、slug、`headline` 与逐条拒绝原因（直接读报告里的 `gate` 数组）；
+* **路由**：`route.events` 里每次命中的 case/step/attempt/staged 技能；
+* **任务表**：账本只读打开（`mode=ro`），展示 task 状态、steps 完成度、attempts、最近更新时间；
+* **技能区**：`skills/<slug>/SKILL.md` 的 frontmatter 摘要与 `attic/` 计数。
+
+```bash
+python -m taskforge.cli dashboard --reports reports --db .state/taskforge.db --out reports/dashboard.html --open
+```
+
+边界：**只读视图**。不写账本、不触发运行；判定与门禁原因直接来自报告 JSON，不会和 `evolution-diff.md` 打架。`--db` 可省略（只渲染报告）；账本不存在时页面降级提示而不是报错。生成的 `reports/dashboard.html` 不进版本库，按当期数据重新生成即可。
+
+## 13. 已知缺口（明确不做，避免误读）
 
 * **真实上游 baseline 已产出**（真机 4/4，见 `reports/baseline-octop-*.md`）；安装 `octop-harness` 依赖网络，`--agent-factory` 逃生门保留。
 * 计划是手写的（`two_phase_report_plan`），LLM 自动拆解在后续阶段；planner 返回类型 `PlanSpec` 已固定，替换不改下游。
