@@ -1,0 +1,113 @@
+{
+  "meta": {
+    "runtime": "octop:default-model",
+    "model": "-",
+    "suite": "baseline",
+    "generated_at": "2026-12-11T13:44:13+08:00",
+    "python": "3.12.16",
+    "platform": "Windows 11",
+    "git_sha": "da0e1dc",
+    "taskforge": "0.1.0",
+    "skills": [
+      "crash-recovery-step-resume"
+    ],
+    "reused_skill": "crash-recovery-step-resume",
+    "verdict": "REGRESSED: more tokens and no fewer turns",
+    "run_dir": ".state\\evolve-run3\\evolve-20261211T134049"
+  },
+  "verdict": "REGRESSED: more tokens and no fewer turns",
+  "skills": [
+    {
+      "slug": "crash-recovery-step-resume",
+      "name": "crash-recovery-step-resume",
+      "description": "在进程被杀后重启时，先校验并复用上一次尝试已落盘的产物，避免重复步骤和重复副作用。",
+      "provenance": {
+        "case": "crash-recovery",
+        "task_id": "task_01M9HQQH1C82P8XZ7ZFS81F00F",
+        "step": "compose_report",
+        "thread_id": "tf-task_01M9HQQH1C82P8XZ7ZFS81F00F-r1"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "crash-recovery",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 58014,
+      "tokens_with": 76252,
+      "turns_without": 3,
+      "turns_with": 3,
+      "wall_ms_without": 40345,
+      "wall_ms_with": 37386
+    },
+    {
+      "case_id": "failure-path",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 18975,
+      "tokens_with": 27444,
+      "turns_without": 4,
+      "turns_with": 4,
+      "wall_ms_without": 6089,
+      "wall_ms_with": 20948
+    },
+    {
+      "case_id": "single-step",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 19103,
+      "tokens_with": 21783,
+      "turns_without": 1,
+      "turns_with": 1,
+      "wall_ms_without": 15360,
+      "wall_ms_with": 10978
+    },
+    {
+      "case_id": "two-step",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 45122,
+      "tokens_with": 50684,
+      "turns_without": 2,
+      "turns_with": 2,
+      "wall_ms_without": 38091,
+      "wall_ms_with": 34156
+    }
+  ],
+  "baseline": {
+    "runtime": "octop:default-model",
+    "model": "-",
+    "cases": 4,
+    "succeeded": 4,
+    "success_rate": 1.0,
+    "turns_avg": 2.5,
+    "tokens_avg": 35303.5,
+    "wall_ms_avg": 24971.25,
+    "retries_total": 3,
+    "tokens_total": 141214,
+    "crash_cases": 1,
+    "recovery_ok": 1,
+    "recovery_rate": 1.0
+  },
+  "evolved": {
+    "runtime": "octop:default-model",
+    "model": "-",
+    "cases": 4,
+    "succeeded": 4,
+    "success_rate": 1.0,
+    "turns_avg": 2.5,
+    "tokens_avg": 44040.75,
+    "wall_ms_avg": 25867.0,
+    "retries_total": 3,
+    "tokens_total": 176163,
+    "crash_cases": 1,
+    "recovery_ok": 1,
+    "recovery_rate": 1.0
+  },
+  "notes": [
+    "pre-existing skills stashed to C:\\Users\\Username\\Documents\\deepseek-harness\\default-workspace\\taskforge\\.tmp\\skills-stash\\20261211T134049-ab",
+    "reused pre-existing skill 'crash-recovery-step-resume'; no distillation this round",
+    "the reused skill regressed; left it in place for inspection"
+  ]
+}

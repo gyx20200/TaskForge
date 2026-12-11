@@ -30,6 +30,11 @@ def report_meta(evolution: Any, *, suite: str, spec: Any, registry: Any) -> dict
         meta["reused_skill"] = evolution.reused_skill
     meta["verdict"] = evolution.verdict
     meta["run_dir"] = str(evolution.run_dir or "")
+    route_mode = getattr(evolution, "route_mode", "off")
+    if route_mode != "off":
+        events = list(getattr(evolution, "route_events", []) or [])
+        meta["route_mode"] = route_mode
+        meta["staged_attempts"] = sum(1 for event in events if event.get("staged"))
     return meta
 
 
@@ -45,6 +50,7 @@ def render_diff(evolution: Any, *, suite: str, spec: Any, registry: Any) -> str:
         f"| 运行时 | `{meta['runtime']}` |",
         f"| 模型 | `{meta['model']}` |",
         f"| 用例集 | `{meta['suite']}` |",
+        f"| 技能注入 | {_route_label(getattr(evolution, 'route_mode', 'off'))} |",
         f"| {skill_label} | {', '.join(f'`{s}`' for s in meta['skills']) or '（无）'} |",
         f"| 生成时间 | {meta['generated_at']} |",
         f"| git | `{meta['git_sha']}` |",
@@ -119,6 +125,12 @@ def render_diff(evolution: Any, *, suite: str, spec: Any, registry: Any) -> str:
         )
     else:
         lines.append("- baseline 跑在技能目录为空的工作区；with-skill 跑在装入新 Skill 之后。两轮唯一变量就是技能。")
+    if getattr(evolution, "route_mode", "off") != "off":
+        lines.append(
+            "- 技能注入按任务形态路由：`single-step` 这类首试即成功的单步任务在**技能目录为空**的"
+            "工作区里运行，其 Δtokens 应≈0；只有需要续跑/重试的尝试才看得到技能文本。"
+            "因此收益应集中在多步用例上，而单步用例不再承担技能文本税。"
+        )
     lines += [
         "- 技能生效路径：上游 skills 中间件把 `skills/<slug>/SKILL.md` 注入系统提示，"
         "Agent 的行为变化才会体现在 turns / tokens 上。",
@@ -176,6 +188,11 @@ def write_diff(
         "evolved": evolution.evolved.suite.as_dict(),
         "notes": evolution.notes,
     }
+    if getattr(evolution, "route_mode", "off") != "off":
+        payload["route"] = {
+            "mode": evolution.route_mode,
+            "events": list(getattr(evolution, "route_events", []) or []),
+        }
     json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return md_path, json_path
 
@@ -188,3 +205,13 @@ def _pct(delta: int, base: int) -> str:
     if not base:
         return "-"
     return f"{delta / base * 100:+.1f}%"
+
+
+def _route_label(route_mode: str) -> str:
+    labels = {
+        "off": "全部调用",
+        "shape": "多步/重试任务（shape 路由）",
+        "late": "续跑线程的第二次起（late 路由）",
+        "retry": "仅重试尝试（retry 路由）",
+    }
+    return labels.get(route_mode, route_mode)

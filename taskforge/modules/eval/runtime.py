@@ -57,6 +57,27 @@ def build_runtime(spec: RuntimeSpec, workdir: str | Path, case: EvalCase) -> Any
     return runtime
 
 
+class SkillRoutingRuntime:
+    """In front of a runtime: let a router stage skills per attempt.
+
+    The wrapper is deliberately ignorant of what the router *is* — it only hands
+    it ``(step_name, attempt_no)`` and delegates. That keeps the eval package
+    independent of the evolution package (which imports eval, not the reverse).
+    """
+
+    def __init__(self, inner: Any, router: Any) -> None:
+        self.inner = inner
+        self.router = router
+        self.name = f"route({getattr(inner, 'name', 'runtime')})"
+
+    def execute(self, request: Any) -> Any:
+        self.router.apply(request.step_name, request.attempt_no, thread_id=request.thread_id)
+        return self.inner.execute(request)
+
+    def checkpoint_of(self, thread_id: str) -> str | None:
+        return self.inner.checkpoint_of(thread_id)
+
+
 class FailRuntime:
     """Make one step fail for real, without teaching the runtime to fail.
 

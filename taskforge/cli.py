@@ -312,6 +312,8 @@ def cmd_evolve(args: argparse.Namespace) -> int:
     print(f"[evolve] suite={args.suite} runtime={spec.label()} skills_dir={registry.root}")
     if args.reuse_skill:
         print(f"[evolve] reuse mode: measuring skills/{args.reuse_skill} (no distillation)")
+    if args.route_skills != "off":
+        print(f"[evolve] route-skills={args.route_skills}: evolved arm sees skills only on qualifying dispatches")
     try:
         evolution = run_evolution(
             get_suite(args.suite),
@@ -322,6 +324,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             suite=args.suite,
             skill_limit=args.skill_limit,
             reuse_skill=args.reuse_skill or None,
+            route_skills=args.route_skills,
         )
     finally:
         close = getattr(distiller, "close", None)
@@ -423,6 +426,13 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         metavar="SLUG",
         help="re-measure an existing skills/<slug> instead of distilling a new one",
+    )
+    evo.add_argument(
+        "--route-skills",
+        default="off",
+        choices=("off", "shape", "late", "retry"),
+        help="when the evolved arm sees skills: off=every attempt, shape=multi-step/retry tasks, "
+        "late=second dispatch on or retry, retry=failed-then-retried attempts only",
     )
     evo.add_argument("--skills-dir", default="skills", help="where learned skills live (default skills/)")
     evo.add_argument("--runs", default=".state/evolve", help="A/B ledgers (default .state/evolve)")

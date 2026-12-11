@@ -310,6 +310,25 @@ python -m taskforge.cli evolve --runtime octop --model <model-id> \
 
 `--reuse-skill <slug>` 跳过 extract→install，只把已有的 `skills/<slug>` 重新装回 with-skill 轮。这样对比的是"同一份技能"，模型噪声和技能质量不再混在一起；连跑 3 轮方向一致，才说明结论稳。每轮**务必换 `--runs` 目录**（ledger 不混用）；跑完 `git checkout -- skills` 清掉遗留技能再进下一轮。
 
+**为什么会有 `--route-skills`（真机 4 轮暴露的问题）**：4 轮的合计降幅是 -32.6% / -35.0% / +24.7% / -9.8%——机制有效，但单轮方差极大。更关键的是单步用例 `single-step`：它不需要任何"续跑"经验，却在其中 2 轮里 with-skill 多花 1.8 万 / 1.1 万 tokens（基线本身在 1.2 万–1.9 万波动，两者区间交叠，不能算铁证，但方向很可疑）。结论：**全局无差别注入会让无关任务"过度思考"**；硬门禁能拦"烂技能"，拦不住"好技能污染无关任务"。
+
+所以注入按任务形态路由（`skills/` 内容不变，只在每次 dispatch 前后 staging，跑完工作区恢复原状）：
+
+| 模式 | 规则 | 适用场景 |
+|---|---|---|
+| `off` | 对所有 dispatch 注入（保持上游默认，作为对照） | 复现原始实验 |
+| `shape` | 多步计划 / 已进入重试的计划注入；单步首试不注入 | 推荐起点：保收益、清单步污染 |
+| `late` | 同一线程的第二次 dispatch 起注入（拿到续跑证据才注入） | shape 的严格版 |
+| `retry` | 仅 `attempt_no > 1` 注入 | 最保守；会漏掉 two-step 靠"续跑"获得的收益 |
+
+```bash
+python -m taskforge.cli evolve --runtime octop --model <model-id> \
+  --reuse-skill crash-recovery-step-resume \
+  --route-skills shape --runs .state/evolve-route1 --name route-run1
+```
+
+报告多一行 `| 技能注入 | 多步/重试任务（shape 路由） |`，JSON 里有 `route` 段（逐 dispatch 的 staged 技能），可以审计"哪一步真的看到了技能"。路由只改变 with-skill 轮"谁看到 skills/"，对比逻辑一行未动——它是控制变量，不是收益来源。
+
 **报告** `reports/evolution-diff.md` 包含：学到了什么（含来源）、逐用例 tokens/turns 的 无→有 对比与 Δ、合计、判定、读数须知。判定以 **tokens 为主、turns 为辅**：TOKENS 降且 turns 不增才叫 IMPROVED。
 
 **诚实性声明（报告里会原样出现）**：simulated 是确定性的，加载 Skill 不会改变它的输出，所以 Δ 恒为 0——这只证明流水线能跑通，**不能**证明技能有效。要证明效果，必须 `--runtime octop`；单次 A/B 有模型噪声，方向一致才下结论。
@@ -321,4 +340,5 @@ python -m taskforge.cli evolve --runtime octop --model <model-id> \
 * 没有并行步骤调度（依赖是"全部成功才放行"，顺序执行）。
 * 没有取消/暂停的用户入口（状态机里的 `cancelled` 已预留）。
 * 评测目前 4 个用例、单次运行：没有多次重复的方差；A/B 已实现（第 11 节），`--reuse-skill` 可把同一份技能复测多轮，真机结论以多轮方向为准。
+* 技能注入路由（`--route-skills`）只按"计划步数 / 派发顺序 / 是否重试"判断，不做语义分类；frontmatter 触发条件或轻量分类器是后续增强。
 * 单写者假设（见第 7 节），不含分布式锁。

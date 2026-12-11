@@ -23,6 +23,7 @@ from ..eval.runner import SuiteResult
 from ..eval.runtime import RuntimeSpec
 from .extractor import ExperienceExtractor, collect_from_dirs
 from .registry import SkillRegistry
+from .router import MODES, SkillRouter
 from .types import SkillDraft, sanitize_slug
 
 
@@ -65,6 +66,10 @@ class EvolutionResult:
     run_dir: Path | None = None
     #: Set when the round measured a pre-existing skill instead of learning one.
     reused_skill: str | None = None
+    #: "off" — every attempt sees the skills; "retry" — only attempts after a failure.
+    route_mode: str = "off"
+    #: Router decisions, so a report can show which attempts really saw the skill.
+    route_events: list[dict] = field(default_factory=list)
 
     @property
     def tokens_without(self) -> int:
@@ -145,6 +150,7 @@ def run_evolution(
     suite: str = "baseline",
     skill_limit: int = 1,
     reuse_skill: str | None = None,
+    route_skills: str = "off",
     log: Callable[[str], None] = print,
 ) -> EvolutionResult:
     """One closed loop: baseline → learn (or reuse) → evolved → judge.
@@ -152,10 +158,17 @@ def run_evolution(
     With ``reuse_skill`` the round does **not** distil: it re-measures a skill
     that is already on disk. That isolates model noise from skill quality when
     the same lesson is A/B-tested several times.
+
+    With ``route_skills="retry"`` the evolved arm is measured under retry
+    routing: the skill root is empty before attempt 1 and populated for retries
+    only (see :class:`~taskforge.modules.evolution.router.RetrySkillRouter`), so
+    a case that never retries cannot be polluted by a lesson it does not need.
     """
     suite_cases = list(cases) or get_suite(suite)
     run_dir = Path(runs_root) / f"evolve-{time.strftime('%Y%m%dT%H%M%S')}"
     notes: list[str] = []
+    if route_skills not in MODES:
+        raise ValueError(f"route_skills must be one of {MODES}, got {route_skills!r}")
 
     reused: SkillDraft | None = None
     if reuse_skill:
@@ -185,6 +198,7 @@ def run_evolution(
     drafts: list[SkillDraft] = []
     baseline: SuiteResult | None = None
     evolved: SuiteResult | None = None
+    router: SkillRouter | None = None
     try:
         log(f"[evolve] baseline run ({spec.label()}) → {run_dir / 'baseline'}")
         baseline = run_suite(suite_cases, spec, run_dir / "baseline", log=log)
@@ -206,9 +220,19 @@ def run_evolution(
                 path = registry.install(draft, overwrite=False)
                 log(f"[evolve] installed skill {draft.slug} → {path}")
 
+        if route_skills != "off":
+            router = SkillRouter(registry.root, mode=route_skills)
+            notes.append(
+                f"skill injection routed ({route_skills}): a dispatch only sees skills when the route says "
+                f"the lesson applies (stash: {router.stash_dir})",
+            )
+            log(f"[evolve] route-skills={route_skills}: dispatching {registry.active_slugs()} conditionally")
+
         log(f"[evolve] evolved run ({spec.label()}) → {run_dir / 'evolved'}")
-        evolved = run_suite(suite_cases, spec, run_dir / "evolved", log=log)
+        evolved = run_suite(suite_cases, spec, run_dir / "evolved", log=log, skill_router=router)
     finally:
+        if router is not None:
+            router.finish()
         registry.restore(stashed)
         if stashed is not None:
             log(f"[evolve] restored stashed skills from {stashed}")
@@ -234,4 +258,6 @@ def run_evolution(
         notes=notes,
         run_dir=run_dir,
         reused_skill=reused.slug if reused is not None else None,
+        route_mode=route_skills,
+        route_events=list(router.events) if router is not None else [],
     )

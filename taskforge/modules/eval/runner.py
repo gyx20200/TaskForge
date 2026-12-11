@@ -29,7 +29,7 @@ from ...core.db import open_ledger
 from ...worker import Worker
 from .cases import EvalCase
 from .metrics import SuiteMetrics, TaskMetrics, aggregate, collect_metrics
-from .runtime import RuntimeSpec, build_runtime
+from .runtime import RuntimeSpec, SkillRoutingRuntime, build_runtime
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SIGKILL_EXIT_CODE = 137 if os.name == "nt" else -9
@@ -90,11 +90,20 @@ def _phase1_crawl(case: EvalCase, spec: RuntimeSpec, db: Path, workdir: Path, lo
     return None
 
 
-def _finish_case(case: EvalCase, spec: RuntimeSpec, db: Path, workdir: Path, log: Callable[[str], None]) -> None:
+def _finish_case(
+    case: EvalCase,
+    spec: RuntimeSpec,
+    db: Path,
+    workdir: Path,
+    log: Callable[[str], None],
+    skill_router: object | None = None,
+) -> None:
     """Phase 2 (or the whole run, for non-crash cases): boot, submit, drive."""
     conn, ledger = open_ledger(db)
     try:
         runtime = build_runtime(spec, workdir, case)
+        if skill_router is not None:
+            runtime = SkillRoutingRuntime(runtime, skill_router)
         worker = Worker(ledger, runtime, max_attempts=spec.max_attempts, log=log)
         worker.boot()  # on a crashed case this is where recovery happens
         submitted = worker.submit(
@@ -114,6 +123,7 @@ def run_suite(
     out_dir: str | Path,
     *,
     log: Callable[[str], None] = print,
+    skill_router: object | None = None,
 ) -> SuiteResult:
     root = Path(out_dir)
     root.mkdir(parents=True, exist_ok=True)
@@ -129,6 +139,8 @@ def run_suite(
         result.case_dirs[case.case_id] = case_dir
 
         try:
+            if skill_router is not None:
+                skill_router.prepare_case(case.case_id, total_steps=len(case.plan.steps))  # type: ignore[attr-defined]
             if case.crash_on:
                 error = _phase1_crawl(case, spec, db, workdir, log)
                 if error:
@@ -142,7 +154,7 @@ def run_suite(
                     expect=case.expect, crash_on=None, fail_on=case.fail_on,
                     fail_times=case.fail_times, tags=case.tags,
                 )
-            _finish_case(case, spec, db, workdir, log)
+            _finish_case(case, spec, db, workdir, log, skill_router)
         except Exception as exc:  # noqa: BLE001 - a broken case is data
             result.errors.append(f"{case.case_id}: {type(exc).__name__}: {exc}")
             log(f"[eval] {case.case_id}: {type(exc).__name__}: {exc}")

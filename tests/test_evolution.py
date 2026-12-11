@@ -25,6 +25,7 @@ from taskforge.modules.evolution import (
 )
 from taskforge.modules.evolution.distill import _build_prompt, _sanitize_slug, parse_skill_json
 from taskforge.modules.evolution.report import write_diff
+from taskforge.modules.evolution.router import SkillRouter
 
 _TMP_BASE = Path(__file__).resolve().parents[1] / ".tmp" / "evolution-tests"
 
@@ -248,5 +249,80 @@ class ReuseSkillTests(_TempCase):
                 distiller=TemplateDistiller(),
                 runs_root=self.tmp / "runs",
                 reuse_skill="does-not-exist",
+                log=lambda _line: None,
+            )
+
+
+class SkillRoutingTests(_TempCase):
+    def test_shape_mode_keeps_single_step_runs_clean_and_injects_multi_step_runs(self) -> None:
+        registry = SkillRegistry(self.tmp / "skills")
+        registry.install(SkillDraft(slug="lesson", name="lesson", description="d", body="# body"))
+        router = SkillRouter(registry.root, mode="shape")
+
+        router.prepare_case("single-step", total_steps=1)
+        self.assertEqual(registry.active_slugs(), [])
+        self.assertEqual(router.apply("collect_data", 1, thread_id="t1"), [])
+        self.assertEqual(registry.active_slugs(), [])
+
+        router.prepare_case("two-step", total_steps=2)
+        self.assertEqual(router.apply("collect_data", 1, thread_id="t2"), ["lesson"])
+        self.assertEqual(registry.active_slugs(), ["lesson"])
+
+        router.finish()  # the workspace must look untouched after the round
+        self.assertEqual(registry.active_slugs(), ["lesson"])
+
+    def test_late_mode_injects_from_the_second_dispatch_of_a_thread(self) -> None:
+        registry = SkillRegistry(self.tmp / "skills")
+        registry.install(SkillDraft(slug="lesson", name="lesson", description="d", body="# body"))
+        router = SkillRouter(registry.root, mode="late")
+        router.prepare_case("two-step", total_steps=2)
+
+        self.assertEqual(router.apply("collect_data", 1, thread_id="t1"), [])
+        self.assertEqual(router.apply("compose_report", 1, thread_id="t1"), ["lesson"])
+        self.assertEqual(router.apply("compose_report", 2, thread_id="t1"), ["lesson"])
+
+    def test_routed_ab_injects_by_task_shape(self) -> None:
+        registry = SkillRegistry(self.tmp / "skills")
+        registry.install(SkillDraft(slug="existing-skill", name="existing", description="d", body="# body"))
+        evolution = run_evolution(
+            get_suite("baseline"),
+            RuntimeSpec(kind="simulated"),
+            registry=registry,
+            distiller=TemplateDistiller(),
+            runs_root=self.tmp / "runs",
+            reuse_skill="existing-skill",
+            route_skills="shape",
+            log=lambda _line: None,
+        )
+
+        self.assertEqual(evolution.route_mode, "shape")
+        staged_cases = {str(event["case"]) for event in evolution.route_events if event["staged"]}
+        self.assertIn("crash-recovery", staged_cases)  # multi-step: needs continuity
+        self.assertIn("two-step", staged_cases)
+        self.assertNotIn("single-step", staged_cases)  # one-step: the lesson is noise there
+        # Routing never leaves the workspace in a stashed state.
+        self.assertEqual(registry.active_slugs(), ["existing-skill"])
+
+        md_path, _ = write_diff(
+            evolution,
+            suite="baseline",
+            spec=RuntimeSpec(kind="simulated"),
+            registry=registry,
+            reports_dir=self.tmp / "reports",
+        )
+        md = md_path.read_text(encoding="utf-8")
+        self.assertIn("多步/重试任务（shape 路由）", md)
+        self.assertIn("技能注入按任务形态路由", md)
+
+    def test_routed_ab_rejects_an_unknown_mode(self) -> None:
+        registry = SkillRegistry(self.tmp / "skills")
+        with self.assertRaises(ValueError):
+            run_evolution(
+                get_suite("baseline"),
+                RuntimeSpec(kind="simulated"),
+                registry=registry,
+                distiller=TemplateDistiller(),
+                runs_root=self.tmp / "runs",
+                route_skills="always",
                 log=lambda _line: None,
             )
