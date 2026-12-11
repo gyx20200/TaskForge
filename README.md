@@ -331,6 +331,17 @@ python -m taskforge.cli evolve --runtime octop --model <model-id> \
 
 **shape 实测（3 轮，报告 `reports/route-run*.md`）**：`two-step` 三轮全降（-34.6% / -43.0% / -6.3%）；`single-step` 因不注入技能，三轮 Δ 为 +8.5k / -5.1k / +3.8k——**这就是纯模型底噪（±8.5k）**，说明早期把单步波动全算作"技能污染"是高估；`crash-recovery` 前两轮大降（-21.5% / -38.8%），第三轮在**第一步（规划/取数）**上 47k→88k 暴涨，而恢复步骤本身三轮都更便宜——高方差定位在"注入技能后的规划步骤"，不是恢复步骤。要看单例分布时用 `--cases` 定点重采样（如 `--cases crash-recovery` 跑 5 轮/arm），不要用整轮合计下结论。
 
+**安装期门禁（硬门禁，默认开启）**：一个技能在进入 with-skill 轮之前，必须先在**它自己的来源用例**上跑赢门禁——否则直接进 `.taskforge/attic`，根本不给它污染 A/B 的机会。门禁契约是技能目录里的 sidecar：
+
+```json
+// skills/<slug>/EVAL.json
+{"case": "crash-recovery", "expect": "succeeded", "samples": 1, "max_token_ratio": 1.10, "max_turns_ratio": 1.0}
+```
+
+判定三条，任一不满足即拒：结果 ≠ `expect`；`turns` 超过基线 × `max_turns_ratio`；`tokens` 超过基线 × `max_token_ratio`（默认 1.10，给模型噪声留 10% 余量）。基线就是本轮 baseline 已产出的同用例度量，**门禁不额外跑对照**，成本只多一次该用例；被拒的技能连同 `EVAL.json` 一起进 attic，报告里记 `gate REJECTED` 与具体原因，全部被拒时 with-skill 轮不跑、判定为 `NEUTRAL: gate rejected the learned skill`。
+
+为什么放在**安装期**而不是注入期：一个 eval 用例就是一次完整 dispatch（数万 tokens），每次 dispatch 都跑门禁会把"省 token"的技能变成"翻倍成本"。放在安装期则每个候选只付一次，契约同时留档为 `EVAL.json`（不上 `SKILL.md` frontmatter，避免上游 loader 解析风险）。`--no-gate` 保留逃生门（直通 A/B，不写契约）；`--reuse-skill` 模式跳过门禁（技能已被接受过）。报告新增 `| 门禁 | ... |` 行与「安装期门禁（EVAL.json）」小节。
+
 **报告** `reports/evolution-diff.md` 包含：学到了什么（含来源）、逐用例 tokens/turns 的 无→有 对比与 Δ、合计、判定、读数须知。判定以 **tokens 为主、turns 为辅**：TOKENS 降且 turns 不增才叫 IMPROVED。
 
 **诚实性声明（报告里会原样出现）**：simulated 是确定性的，加载 Skill 不会改变它的输出，所以 Δ 恒为 0——这只证明流水线能跑通，**不能**证明技能有效。要证明效果，必须 `--runtime octop`；单次 A/B 有模型噪声，方向一致才下结论。
@@ -343,4 +354,5 @@ python -m taskforge.cli evolve --runtime octop --model <model-id> \
 * 没有取消/暂停的用户入口（状态机里的 `cancelled` 已预留）。
 * 评测目前 4 个用例、单次运行：没有多次重复的方差；A/B 已实现（第 11 节），`--reuse-skill` 可把同一份技能复测多轮，真机结论以多轮方向为准。
 * 技能注入路由（`--route-skills`）只按"计划步数 / 派发顺序 / 是否重试"判断，不做语义分类；frontmatter 触发条件或轻量分类器是后续增强。
+* 门禁（`EVAL.json`）每个技能只跑来源用例 1 次（`samples: 1`），不做多采样统计；语义级"这条经验是否适用于当前任务"仍靠路由/后续分类器，不靠门禁。
 * 单写者假设（见第 7 节），不含分布式锁。

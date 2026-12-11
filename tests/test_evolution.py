@@ -25,8 +25,10 @@ from taskforge.modules.evolution import (
     run_evolution,
 )
 from taskforge.modules.evolution.distill import _build_prompt, _sanitize_slug, parse_skill_json
+from taskforge.modules.evolution.gate import GateSpec, evaluate_gate, load_spec, write_spec
 from taskforge.modules.evolution.report import write_diff
 from taskforge.modules.evolution.router import SkillRouter
+from taskforge.modules.eval.metrics import TaskMetrics
 
 _TMP_BASE = Path(__file__).resolve().parents[1] / ".tmp" / "evolution-tests"
 
@@ -340,3 +342,103 @@ class CaseSelectionTests(_TempCase):
         with self.assertRaises(SystemExit) as ctx:
             filter_cases(cases, "nope")
         self.assertIn("available:", str(ctx.exception))
+
+
+class GateTests(_TempCase):
+    """The install-time gate: one real case decides whether a skill ships."""
+
+    def _metrics(self, *, tokens: int, turns: int, status: str = "succeeded") -> TaskMetrics:
+        return TaskMetrics(
+            task_id="gate-task",
+            case_id="crash-recovery",
+            status=status,
+            ok=status == "succeeded",
+            tokens=tokens,
+            turns=turns,
+        )
+
+    def test_spec_round_trips_through_eval_json(self) -> None:
+        skill_dir = self.tmp / "skills" / "gate-skill"
+        skill_dir.mkdir(parents=True)
+        spec = GateSpec.for_case("two-step")
+        write_spec(skill_dir, spec)
+        self.assertEqual(json.loads((skill_dir / "EVAL.json").read_text(encoding="utf-8")), spec.to_dict())
+        self.assertEqual(load_spec(skill_dir), spec)
+
+    def test_gate_accepts_within_contract_and_rejects_blowups(self) -> None:
+        spec = GateSpec.for_case("crash-recovery")
+        baseline = self._metrics(tokens=40000, turns=3)
+
+        passed = evaluate_gate(slug="s", spec=spec, baseline=baseline, gate=self._metrics(tokens=30000, turns=3))
+        self.assertTrue(passed.passed)
+        self.assertEqual(passed.tokens_delta, -10000)
+
+        over = evaluate_gate(slug="s", spec=spec, baseline=baseline, gate=self._metrics(tokens=47000, turns=3))
+        self.assertFalse(over.passed)
+        self.assertIn("tokens", "；".join(over.reasons))
+
+        wrong_outcome = evaluate_gate(
+            slug="s", spec=spec, baseline=baseline, gate=self._metrics(tokens=100, turns=1, status="failed"),
+        )
+        self.assertFalse(wrong_outcome.passed)
+        self.assertIn("failed", "；".join(wrong_outcome.reasons))
+
+        extra_turns = evaluate_gate(slug="s", spec=spec, baseline=baseline, gate=self._metrics(tokens=30000, turns=4))
+        self.assertFalse(extra_turns.passed)
+        self.assertIn("turns", "；".join(extra_turns.reasons))
+
+    def test_gate_tolerates_ten_percent_over_baseline(self) -> None:
+        spec = GateSpec.for_case("crash-recovery")
+        outcome = evaluate_gate(
+            slug="s",
+            spec=spec,
+            baseline=self._metrics(tokens=40000, turns=3),
+            gate=self._metrics(tokens=44000, turns=3),
+        )
+        self.assertTrue(outcome.passed)
+        self.assertAlmostEqual(outcome.token_ratio or 0, 1.1)
+
+    def test_learned_skill_ships_eval_contract_and_report_section(self) -> None:
+        registry = SkillRegistry(self.tmp / "skills")
+        evolution = run_evolution(
+            get_suite("baseline"),
+            RuntimeSpec(kind="simulated"),
+            registry=registry,
+            distiller=TemplateDistiller(),
+            runs_root=self.tmp / "runs",
+            log=lambda _line: None,
+        )
+
+        self.assertEqual(len(evolution.gates), 1)
+        gate = evolution.gates[0]
+        self.assertTrue(gate.passed, gate.reasons)
+        self.assertEqual(gate.spec.case, "crash-recovery")  # the lesson case
+        self.assertTrue((registry.root / gate.slug / "EVAL.json").is_file())
+
+        md_path, json_path = write_diff(
+            evolution,
+            suite="baseline",
+            spec=RuntimeSpec(kind="simulated"),
+            registry=registry,
+            reports_dir=self.tmp / "reports",
+        )
+        md = md_path.read_text(encoding="utf-8")
+        self.assertIn("安装期门禁", md)
+        self.assertIn("全部通过", md)
+        payload = json.loads(json_path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["gate"][0]["slug"], gate.slug)
+
+    def test_no_gate_skips_the_contract(self) -> None:
+        registry = SkillRegistry(self.tmp / "skills")
+        evolution = run_evolution(
+            get_suite("baseline"),
+            RuntimeSpec(kind="simulated"),
+            registry=registry,
+            distiller=TemplateDistiller(),
+            runs_root=self.tmp / "runs",
+            gate=False,
+            log=lambda _line: None,
+        )
+        self.assertEqual(evolution.gates, [])
+        self.assertEqual(len(evolution.skills), 1)
+        self.assertFalse((registry.root / evolution.skills[0].slug / "EVAL.json").exists())

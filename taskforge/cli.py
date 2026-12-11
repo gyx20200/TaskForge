@@ -333,6 +333,8 @@ def cmd_evolve(args: argparse.Namespace) -> int:
         print(f"[evolve] reuse mode: measuring skills/{args.reuse_skill} (no distillation)")
     if args.route_skills != "off":
         print(f"[evolve] route-skills={args.route_skills}: evolved arm sees skills only on qualifying dispatches")
+    if not args.gate:
+        print("[evolve] gate disabled (--no-gate): distilled skills go straight to the A/B arm")
     if args.cases:
         print(f"[evolve] cases={','.join(case.case_id for case in suite_cases)}")
     try:
@@ -346,6 +348,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             skill_limit=args.skill_limit,
             reuse_skill=args.reuse_skill or None,
             route_skills=args.route_skills,
+            gate=args.gate,
         )
     finally:
         close = getattr(distiller, "close", None)
@@ -386,6 +389,8 @@ def cmd_evolve(args: argparse.Namespace) -> int:
         f"turns: {evolution.turns_without} → {evolution.turns_with}",
     )
     print(f"verdict: {evolution.verdict}")
+    for gate_outcome in evolution.gates:
+        print(f"gate: {gate_outcome.slug} {gate_outcome.headline()}")
     for note in evolution.notes:
         print(f"note: {note}")
     print(f"\nreport: {md_path}")
@@ -456,6 +461,13 @@ def build_parser() -> argparse.ArgumentParser:
         "late=second dispatch on or retry, retry=failed-then-retried attempts only",
     )
     evo.add_argument("--skills-dir", default="skills", help="where learned skills live (default skills/)")
+    evo.add_argument(
+        "--no-gate",
+        dest="gate",
+        action="store_false",
+        default=True,
+        help="skip the install-time gate; distilled skills go straight to the A/B arm",
+    )
     evo.add_argument(
         "--cases",
         default="",

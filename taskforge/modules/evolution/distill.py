@@ -26,8 +26,12 @@ Below are steps that SUCCEEDED in a prior run (some needed retries). Distill
 what is genuinely reusable. Rules:
 - Do not include task-specific values (dates, ids, names, urls).
 - Prefer the procedure that made the retried step succeed.
-- 3-8 short numbered steps, plus a "Pitfalls" section from observed retries.
-- Keep the whole body under 1200 characters.
+- Write 3-8 numbered steps, one imperative sentence each (start with a verb).
+- No reasoning words: do not write "consider", "think", "analyze", "evaluate",
+  "explore", "maybe" — describe actions only.
+- Beyond the numbered steps, add only a "Pitfalls" section built from observed
+  retries. No other sections.
+- Keep the whole body under 800 characters.
 
 Return ONLY JSON:
 {"slug": "kebab-case-slug", "name": "Human name", "description": "one line", "body": "markdown"}

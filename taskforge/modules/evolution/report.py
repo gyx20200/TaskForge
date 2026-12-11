@@ -51,6 +51,7 @@ def render_diff(evolution: Any, *, suite: str, spec: Any, registry: Any) -> str:
         f"| 模型 | `{meta['model']}` |",
         f"| 用例集 | `{meta['suite']}` |",
         f"| 技能注入 | {_route_label(getattr(evolution, 'route_mode', 'off'))} |",
+        f"| 门禁 | {_gate_label(evolution)} |",
         f"| {skill_label} | {', '.join(f'`{s}`' for s in meta['skills']) or '（无）'} |",
         f"| 生成时间 | {meta['generated_at']} |",
         f"| git | `{meta['git_sha']}` |",
@@ -71,6 +72,24 @@ def render_diff(evolution: Any, *, suite: str, spec: Any, registry: Any) -> str:
             f"- 文件：`skills/{draft.slug}/SKILL.md`",
             "",
         ]
+
+    if evolution.gates:
+        lines += [
+            "## 安装期门禁（EVAL.json）",
+            "",
+            "| skill | 门禁用例 | 结果 | tokens 基线→门禁 |",
+            "|---|---|---|---|",
+        ]
+        for gate_outcome in evolution.gates:
+            lines.append(
+                f"| `{gate_outcome.slug}` | `{gate_outcome.spec.case}` | "
+                f"{'PASS' if gate_outcome.passed else 'REJECTED'} | "
+                f"{gate_outcome.baseline_tokens}→{gate_outcome.gate_tokens} |",
+            )
+        for gate_outcome in evolution.gates:
+            if gate_outcome.reasons:
+                lines.append(f"- `{gate_outcome.slug}`：{'；'.join(gate_outcome.reasons)}")
+        lines.append("")
 
     lines += [
         "## 逐用例对比",
@@ -186,6 +205,7 @@ def write_diff(
         ],
         "baseline": evolution.baseline.suite.as_dict(),
         "evolved": evolution.evolved.suite.as_dict(),
+        "gate": [outcome.to_dict() for outcome in evolution.gates],
         "notes": evolution.notes,
     }
     if getattr(evolution, "route_mode", "off") != "off":
@@ -215,3 +235,15 @@ def _route_label(route_mode: str) -> str:
         "retry": "仅重试尝试（retry 路由）",
     }
     return labels.get(route_mode, route_mode)
+
+
+def _gate_label(evolution: Any) -> str:
+    gates = list(getattr(evolution, "gates", []) or [])
+    if not gates:
+        return "未执行（`--no-gate`、复用模式或无可蒸馏技能）"
+    rejected = [gate for gate in gates if not gate.passed]
+    if rejected:
+        return f"拒绝 {len(rejected)}/{len(gates)}：" + "；".join(
+            f"`{gate.slug}` {'；'.join(gate.reasons)}" for gate in rejected
+        )
+    return "全部通过（" + "；".join(f"`{gate.slug}` {gate.spec.case}" for gate in gates) + "）"

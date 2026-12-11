@@ -19,9 +19,11 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from ..eval import get_suite, run_suite
+from ..eval.metrics import TaskMetrics
 from ..eval.runner import SuiteResult
 from ..eval.runtime import RuntimeSpec
 from .extractor import ExperienceExtractor, collect_from_dirs
+from .gate import GateOutcome, GateSpec, evaluate_gate, rejected_gate, write_spec
 from .registry import SkillRegistry
 from .router import MODES, SkillRouter
 from .types import SkillDraft, sanitize_slug
@@ -70,6 +72,8 @@ class EvolutionResult:
     route_mode: str = "off"
     #: Router decisions, so a report can show which attempts really saw the skill.
     route_events: list[dict] = field(default_factory=list)
+    #: Install-time gate results (one per candidate); empty when the gate was skipped.
+    gates: list[GateOutcome] = field(default_factory=list)
 
     @property
     def tokens_without(self) -> int:
@@ -151,6 +155,7 @@ def run_evolution(
     skill_limit: int = 1,
     reuse_skill: str | None = None,
     route_skills: str = "off",
+    gate: bool = True,
     log: Callable[[str], None] = print,
 ) -> EvolutionResult:
     """One closed loop: baseline → learn (or reuse) → evolved → judge.
@@ -163,6 +168,12 @@ def run_evolution(
     routing: the skill root is empty before attempt 1 and populated for retries
     only (see :class:`~taskforge.modules.evolution.router.RetrySkillRouter`), so
     a case that never retries cannot be polluted by a lesson it does not need.
+
+    With ``gate=True`` (the default) every freshly distilled candidate must pass
+    one install-time gate run on its source case before the evolved arm starts:
+    wrong outcome, ``turns`` above baseline, or ``tokens`` above
+    ``max_token_ratio`` × baseline rejects it into ``.taskforge/attic``. The
+    contract is written to the skill directory as ``EVAL.json``.
     """
     suite_cases = list(cases) or get_suite(suite)
     run_dir = Path(runs_root) / f"evolve-{time.strftime('%Y%m%dT%H%M%S')}"
@@ -196,6 +207,7 @@ def run_evolution(
         stashed = None
 
     drafts: list[SkillDraft] = []
+    gates: list[GateOutcome] = []
     baseline: SuiteResult | None = None
     evolved: SuiteResult | None = None
     router: SkillRouter | None = None
@@ -209,27 +221,52 @@ def run_evolution(
             drafts = [reused]
             path = registry.install(reused, overwrite=True)
             notes.append(f"reused pre-existing skill {reused.slug!r}; no distillation this round")
+            if gate:
+                notes.append("install-time gate skipped in reuse mode: the skill was already accepted")
             log(f"[evolve] reinstalled reused skill {reused.slug} → {path}")
         else:
             traces = collect_from_dirs(baseline.case_dirs.values())
             lesson_case = _pick_lesson_case(traces)
             traces = [trace for trace in traces if trace.case_id == lesson_case]
             log(f"[evolve] extracting from {len(traces)} successful step(s) of case {lesson_case!r}")
-            drafts = ExperienceExtractor(distiller).extract(traces, limit=skill_limit)
-            for draft in drafts:
+            gate_case = next((case for case in suite_cases if case.case_id == lesson_case), None)
+            for draft in ExperienceExtractor(distiller).extract(traces, limit=skill_limit):
                 path = registry.install(draft, overwrite=False)
-                log(f"[evolve] installed skill {draft.slug} → {path}")
+                gate_spec = GateSpec.for_case(lesson_case, getattr(gate_case, "expect", "succeeded"))
+                if not gate:
+                    drafts.append(draft)
+                    log(f"[evolve] installed skill {draft.slug} → {path} (gate disabled)")
+                    continue
+                write_spec(path.parent, gate_spec)
+                if gate_case is None:
+                    drafts.append(draft)
+                    notes.append(f"gate skipped for {draft.slug}: its case is not in this suite")
+                    log(f"[evolve] installed skill {draft.slug} → {path} (no gate case in suite)")
+                    continue
+                outcome = _gate_candidate(draft, gate_case, gate_spec, spec, baseline, run_dir, log)
+                gates.append(outcome)
+                notes.append(f"gate {outcome.headline()} for {draft.slug}")
+                if outcome.passed:
+                    drafts.append(draft)
+                    log(f"[evolve] gate PASS for {draft.slug}; kept for the evolved arm")
+                else:
+                    attic = registry.rollback(draft.slug)
+                    notes.append(f"gate rejected {draft.slug}; moved to {attic}")
 
-        if route_skills != "off":
-            router = SkillRouter(registry.root, mode=route_skills)
-            notes.append(
-                f"skill injection routed ({route_skills}): a dispatch only sees skills when the route says "
-                f"the lesson applies (stash: {router.stash_dir})",
-            )
-            log(f"[evolve] route-skills={route_skills}: dispatching {registry.active_slugs()} conditionally")
+        if drafts:
+            if route_skills != "off":
+                router = SkillRouter(registry.root, mode=route_skills)
+                notes.append(
+                    f"skill injection routed ({route_skills}): a dispatch only sees skills when the route says "
+                    f"the lesson applies (stash: {router.stash_dir})",
+                )
+                log(f"[evolve] route-skills={route_skills}: dispatching {registry.active_slugs()} conditionally")
 
-        log(f"[evolve] evolved run ({spec.label()}) → {run_dir / 'evolved'}")
-        evolved = run_suite(suite_cases, spec, run_dir / "evolved", log=log, skill_router=router)
+            log(f"[evolve] evolved run ({spec.label()}) → {run_dir / 'evolved'}")
+            evolved = run_suite(suite_cases, spec, run_dir / "evolved", log=log, skill_router=router)
+        else:
+            notes.append("no candidate skill survived the gate; the with-skill arm was not run")
+            log("[evolve] no skill to inject; skipping the with-skill arm")
     finally:
         if router is not None:
             router.finish()
@@ -237,9 +274,13 @@ def run_evolution(
         if stashed is not None:
             log(f"[evolve] restored stashed skills from {stashed}")
 
-    assert baseline is not None and evolved is not None  # noqa: S101 - setup error otherwise
-    comparisons = compare(baseline, evolved)
-    verdict = judge(comparisons, evolved)
+    assert baseline is not None  # noqa: S101 - setup error otherwise
+    if evolved is None:
+        comparisons = compare(baseline, baseline)
+        verdict = "NEUTRAL: gate rejected the learned skill (with-skill arm not run)"
+    else:
+        comparisons = compare(baseline, evolved)
+        verdict = judge(comparisons, evolved)
 
     if verdict.startswith("REGRESSED") and drafts and reused is None:
         for draft in drafts:
@@ -247,11 +288,11 @@ def run_evolution(
             if attic:
                 notes.append(f"rolled back {draft.slug} → {attic}")
     elif verdict.startswith("REGRESSED") and reused is not None:
-        notes.append(f"the reused skill regressed; left it in place for inspection")
+        notes.append("the reused skill regressed; left it in place for inspection")
 
     return EvolutionResult(
         baseline=baseline,
-        evolved=evolved,
+        evolved=evolved or baseline,
         skills=drafts,
         comparisons=comparisons,
         verdict=verdict,
@@ -260,4 +301,33 @@ def run_evolution(
         reused_skill=reused.slug if reused is not None else None,
         route_mode=route_skills,
         route_events=list(router.events) if router is not None else [],
+        gates=gates,
+    )
+
+
+def _gate_candidate(
+    draft: SkillDraft,
+    gate_case: object,
+    gate_spec: GateSpec,
+    runtime_spec: RuntimeSpec,
+    baseline: SuiteResult,
+    run_dir: Path,
+    log: Callable[[str], None],
+) -> GateOutcome:
+    """Run the skill's own case once, with the skill in place, before the A/B."""
+    log(f"[evolve] gate: running {gate_case.case_id!r} with {draft.slug!r} before the evolved arm")
+    gate_dir = run_dir / "gate" / draft.slug
+    result = run_suite([gate_case], runtime_spec, gate_dir, log=log)
+    baseline_metrics = next((item for item in baseline.results if item.case_id == gate_case.case_id), None)
+    if baseline_metrics is None:
+        return rejected_gate(draft.slug, gate_spec, "baseline has no metrics for the gate case")
+    if not result.results:
+        reason = result.errors[0] if result.errors else "gate run produced no metrics"
+        return rejected_gate(draft.slug, gate_spec, reason)
+    return evaluate_gate(
+        slug=draft.slug,
+        spec=gate_spec,
+        baseline=baseline_metrics,
+        gate=result.results[0],
+        run_dir=gate_dir,
     )
