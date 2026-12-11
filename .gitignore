@@ -27,3 +27,6 @@ memory.sqlite*
 sessions/
 generated/
 
+
+# harness artifacts
+large_tool_results/
