@@ -198,3 +198,55 @@ class SimulatedAbTests(_TempCase):
         self.assertTrue(retried)
         self.assertEqual(retried[0].step_name, "compose_report")
         self.assertGreaterEqual(retried[0].attempts, 2)
+
+
+class ReuseSkillTests(_TempCase):
+    def test_reuse_mode_measures_the_existing_skill_without_distilling(self) -> None:
+        registry = SkillRegistry(self.tmp / "skills")
+        registry.install(SkillDraft(slug="existing-skill", name="Two Step", description="d", body="# keep"))
+
+        class ExplodingDistiller:
+            def distill(self, records: object) -> str:  # pragma: no cover - must never run
+                raise AssertionError("reuse mode must not distil")
+
+        evolution = run_evolution(
+            get_suite("baseline"),
+            RuntimeSpec(kind="simulated"),
+            registry=registry,
+            distiller=ExplodingDistiller(),
+            runs_root=self.tmp / "runs",
+            reuse_skill="existing-skill",
+            log=lambda _line: None,
+        )
+
+        self.assertEqual(evolution.reused_skill, "existing-skill")
+        self.assertEqual([draft.slug for draft in evolution.skills], ["existing-skill"])
+        self.assertEqual(evolution.verdict, "NEUTRAL: no measurable change")
+        self.assertEqual(registry.active_slugs(), ["existing-skill"])
+
+        # The loaded draft is re-rendered through the spec rules, so a legacy
+        # title-case name becomes a compliant lowercase id.
+        text = (registry.root / "existing-skill" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn('name: "two-step"', text)
+
+        md_path, _ = write_diff(
+            evolution,
+            suite="baseline",
+            spec=RuntimeSpec(kind="simulated"),
+            registry=registry,
+            reports_dir=self.tmp / "reports",
+        )
+        self.assertIn("复用的 Skill", md_path.read_text(encoding="utf-8"))
+
+    def test_reuse_mode_rejects_an_unknown_slug(self) -> None:
+        registry = SkillRegistry(self.tmp / "skills")
+        with self.assertRaises(ValueError):
+            run_evolution(
+                get_suite("baseline"),
+                RuntimeSpec(kind="simulated"),
+                registry=registry,
+                distiller=TemplateDistiller(),
+                runs_root=self.tmp / "runs",
+                reuse_skill="does-not-exist",
+                log=lambda _line: None,
+            )

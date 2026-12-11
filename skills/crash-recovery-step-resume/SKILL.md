@@ -1,5 +1,5 @@
 ---
-name: "Crash-Recovery Step Resume"
+name: "crash-recovery-step-resume"
 description: "在进程被杀后重启时，先校验并复用上一次尝试已落盘的产物，避免重复步骤和重复副作用。"
 version: 0.1.0
 metadata:

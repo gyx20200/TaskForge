@@ -26,6 +26,8 @@ _SIMULATED_NOTE = (
 def report_meta(evolution: Any, *, suite: str, spec: Any, registry: Any) -> dict[str, Any]:
     meta = environment_meta(runtime=spec.label(), model=spec.model or "-", suite=suite, root=_REPO_ROOT)
     meta["skills"] = [draft.slug for draft in evolution.skills]
+    if getattr(evolution, "reused_skill", None):
+        meta["reused_skill"] = evolution.reused_skill
     meta["verdict"] = evolution.verdict
     meta["run_dir"] = str(evolution.run_dir or "")
     return meta
@@ -33,6 +35,8 @@ def report_meta(evolution: Any, *, suite: str, spec: Any, registry: Any) -> dict
 
 def render_diff(evolution: Any, *, suite: str, spec: Any, registry: Any) -> str:
     meta = report_meta(evolution, suite=suite, spec=spec, registry=registry)
+    reused = getattr(evolution, "reused_skill", None)
+    skill_label = "复用的 Skill" if reused else "生成的 Skill"
     lines: list[str] = [
         "# 进化对比报告（with-skill vs without-skill）",
         "",
@@ -41,11 +45,11 @@ def render_diff(evolution: Any, *, suite: str, spec: Any, registry: Any) -> str:
         f"| 运行时 | `{meta['runtime']}` |",
         f"| 模型 | `{meta['model']}` |",
         f"| 用例集 | `{meta['suite']}` |",
-        f"| 生成的 Skill | {', '.join(f'`{s}`' for s in meta['skills']) or '（无）'} |",
+        f"| {skill_label} | {', '.join(f'`{s}`' for s in meta['skills']) or '（无）'} |",
         f"| 生成时间 | {meta['generated_at']} |",
         f"| git | `{meta['git_sha']}` |",
         "",
-        "## 学到了什么",
+        "## 学到了什么" if not reused else "## 被复用的技能",
         "",
     ]
     if not evolution.skills:
@@ -107,7 +111,15 @@ def render_diff(evolution: Any, *, suite: str, spec: Any, registry: Any) -> str:
         "",
         "- 数字来自 `event` 主链折叠（`collect_metrics`），不是估算；每个用例的 ledger 在 "
         f"`{meta['run_dir'] or '-'}/` 下，可逐条核对。",
-        "- baseline 跑在技能目录为空的工作区；with-skill 跑在装入新 Skill 之后。两轮唯一变量就是技能。",
+    ]
+    if reused:
+        lines.append(
+            "- baseline 跑在技能目录为空的工作区；with-skill 跑在重新装入同一份 Skill 之后"
+            "（本轮不重新蒸馏）。两轮唯一变量仍是这份技能的在场，因此适合复测噪声。"
+        )
+    else:
+        lines.append("- baseline 跑在技能目录为空的工作区；with-skill 跑在装入新 Skill 之后。两轮唯一变量就是技能。")
+    lines += [
         "- 技能生效路径：上游 skills 中间件把 `skills/<slug>/SKILL.md` 注入系统提示，"
         "Agent 的行为变化才会体现在 turns / tokens 上。",
         "",

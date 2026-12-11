@@ -87,6 +87,22 @@ def slug_from(text: str, *, fallback: str = "learned-skill") -> str:
     return slug or fallback
 
 
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+
+
+def sanitize_slug(text: str) -> str:
+    """Lowercase, hyphenate, and strip everything a skill id may not contain.
+
+    Used on both halves of the spec pair (`slug`, `name`); callers fall back to
+    the slug when a non-ASCII name sanitizes to the empty string.
+    """
+    if not text:
+        return ""
+    slug = re.sub(r"[\s_]+", "-", text.lower())
+    slug = re.sub(r"[^a-z0-9-]", "", slug)
+    return re.sub(r"-{2,}", "-", slug).strip("-")
+
+
 def _yaml_str(value: str) -> str:
     """One-line YAML scalar; quoted so ':' and '#' cannot break the frontmatter."""
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'

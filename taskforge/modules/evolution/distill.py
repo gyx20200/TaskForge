@@ -18,7 +18,7 @@ import uuid
 from typing import Any, Callable, Sequence
 
 from .extractor import summarize
-from .types import SkillDraft, TraceRecord, slug_from
+from .types import SkillDraft, TraceRecord, slug_from, sanitize_slug as _sanitize_slug
 
 _DISTILL_PROMPT = """You are recording a reusable skill for an agent harness.
 
@@ -37,17 +37,6 @@ IMPORTANT: The "slug" field MUST contain only lowercase alphanumeric characters 
 Trace:
 {digest}
 """
-
-def _sanitize_slug(raw: str) -> str:
-    """Force a string into a strict kebab-case slug the spec accepts."""
-    if not raw:
-        return ""
-    text = re.sub(r"[\s_]+", "-", raw.lower())
-    # Remove anything that is not a-z, 0-9, or hyphen
-    text = re.sub(r"[^a-z0-9-]", "", text)
-    text = re.sub(r"-+", "-", text)
-    return text.strip("-")
-
 
 class TemplateDistiller:
     """Offline distiller: a procedure assembled from the trace itself."""

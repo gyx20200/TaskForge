@@ -300,6 +300,16 @@ python -m taskforge.cli evolve --runtime octop --model <model-id>    # 真模型
 
 `--runtime octop` 时蒸馏交给真实 Agent（`AgentDistiller`，走 `OctopRuntime`，prompt 要求只返回 JSON）；`--runtime simulated` 用确定性的 `TemplateDistiller`，不需要 Key。
 
+**复测噪声（同一份技能，不重新蒸馏）**：
+
+```bash
+python -m taskforge.cli evolve --runtime octop --model <model-id> \
+  --reuse-skill crash-recovery-step-resume \
+  --runs .state/evolve-run2 --reports reports --name ab-run2
+```
+
+`--reuse-skill <slug>` 跳过 extract→install，只把已有的 `skills/<slug>` 重新装回 with-skill 轮。这样对比的是"同一份技能"，模型噪声和技能质量不再混在一起；连跑 3 轮方向一致，才说明结论稳。每轮**务必换 `--runs` 目录**（ledger 不混用）；跑完 `git checkout -- skills` 清掉遗留技能再进下一轮。
+
 **报告** `reports/evolution-diff.md` 包含：学到了什么（含来源）、逐用例 tokens/turns 的 无→有 对比与 Δ、合计、判定、读数须知。判定以 **tokens 为主、turns 为辅**：TOKENS 降且 turns 不增才叫 IMPROVED。
 
 **诚实性声明（报告里会原样出现）**：simulated 是确定性的，加载 Skill 不会改变它的输出，所以 Δ 恒为 0——这只证明流水线能跑通，**不能**证明技能有效。要证明效果，必须 `--runtime octop`；单次 A/B 有模型噪声，方向一致才下结论。
@@ -310,5 +320,5 @@ python -m taskforge.cli evolve --runtime octop --model <model-id>    # 真模型
 * 计划是手写的（`two_phase_report_plan`），LLM 自动拆解在后续阶段；planner 返回类型 `PlanSpec` 已固定，替换不改下游。
 * 没有并行步骤调度（依赖是"全部成功才放行"，顺序执行）。
 * 没有取消/暂停的用户入口（状态机里的 `cancelled` 已预留）。
-* 评测目前 4 个用例、单次运行：没有多次重复的方差；A/B 已实现（第 11 节），真机建议多跑几轮取中位数。
+* 评测目前 4 个用例、单次运行：没有多次重复的方差；A/B 已实现（第 11 节），`--reuse-skill` 可把同一份技能复测多轮，真机结论以多轮方向为准。
 * 单写者假设（见第 7 节），不含分布式锁。

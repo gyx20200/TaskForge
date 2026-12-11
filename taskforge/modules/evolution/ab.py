@@ -14,7 +14,7 @@ Ordering is the whole design:
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -23,7 +23,7 @@ from ..eval.runner import SuiteResult
 from ..eval.runtime import RuntimeSpec
 from .extractor import ExperienceExtractor, collect_from_dirs
 from .registry import SkillRegistry
-from .types import SkillDraft
+from .types import SkillDraft, sanitize_slug
 
 
 @dataclass
@@ -63,6 +63,8 @@ class EvolutionResult:
     reports: list[Path] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     run_dir: Path | None = None
+    #: Set when the round measured a pre-existing skill instead of learning one.
+    reused_skill: str | None = None
 
     @property
     def tokens_without(self) -> int:
@@ -142,11 +144,36 @@ def run_evolution(
     runs_root: str | Path,
     suite: str = "baseline",
     skill_limit: int = 1,
+    reuse_skill: str | None = None,
     log: Callable[[str], None] = print,
 ) -> EvolutionResult:
+    """One closed loop: baseline → learn (or reuse) → evolved → judge.
+
+    With ``reuse_skill`` the round does **not** distil: it re-measures a skill
+    that is already on disk. That isolates model noise from skill quality when
+    the same lesson is A/B-tested several times.
+    """
     suite_cases = list(cases) or get_suite(suite)
     run_dir = Path(runs_root) / f"evolve-{time.strftime('%Y%m%dT%H%M%S')}"
     notes: list[str] = []
+
+    reused: SkillDraft | None = None
+    if reuse_skill:
+        loaded = registry.load_draft(reuse_skill)
+        if loaded is None:
+            raise ValueError(
+                f"skill {reuse_skill!r} not found under {registry.root}; "
+                f"available: {registry.active_slugs() or 'none'}"
+            )
+        # Re-render through the spec rules, so a hand-written or legacy skill
+        # cannot reintroduce a naming warning downstream.
+        clean_slug = sanitize_slug(loaded.slug) or sanitize_slug(loaded.name) or reuse_skill
+        reused = replace(
+            loaded,
+            slug=clean_slug,
+            name=sanitize_slug(loaded.name) or clean_slug,
+        )
+        log(f"[evolve] reuse mode: measuring existing skill {reused.slug!r}")
 
     if registry.active_slugs():
         log(f"[evolve] stashing {registry.active_slugs()} so the baseline has no skills")
@@ -164,14 +191,20 @@ def run_evolution(
         if not baseline.ok:
             notes.append("baseline itself did not pass; the diff is still written for diagnosis")
 
-        traces = collect_from_dirs(baseline.case_dirs.values())
-        lesson_case = _pick_lesson_case(traces)
-        traces = [trace for trace in traces if trace.case_id == lesson_case]
-        log(f"[evolve] extracting from {len(traces)} successful step(s) of case {lesson_case!r}")
-        drafts = ExperienceExtractor(distiller).extract(traces, limit=skill_limit)
-        for draft in drafts:
-            path = registry.install(draft, overwrite=False)
-            log(f"[evolve] installed skill {draft.slug} → {path}")
+        if reused is not None:
+            drafts = [reused]
+            path = registry.install(reused, overwrite=True)
+            notes.append(f"reused pre-existing skill {reused.slug!r}; no distillation this round")
+            log(f"[evolve] reinstalled reused skill {reused.slug} → {path}")
+        else:
+            traces = collect_from_dirs(baseline.case_dirs.values())
+            lesson_case = _pick_lesson_case(traces)
+            traces = [trace for trace in traces if trace.case_id == lesson_case]
+            log(f"[evolve] extracting from {len(traces)} successful step(s) of case {lesson_case!r}")
+            drafts = ExperienceExtractor(distiller).extract(traces, limit=skill_limit)
+            for draft in drafts:
+                path = registry.install(draft, overwrite=False)
+                log(f"[evolve] installed skill {draft.slug} → {path}")
 
         log(f"[evolve] evolved run ({spec.label()}) → {run_dir / 'evolved'}")
         evolved = run_suite(suite_cases, spec, run_dir / "evolved", log=log)
@@ -184,11 +217,13 @@ def run_evolution(
     comparisons = compare(baseline, evolved)
     verdict = judge(comparisons, evolved)
 
-    if verdict.startswith("REGRESSED") and drafts:
+    if verdict.startswith("REGRESSED") and drafts and reused is None:
         for draft in drafts:
             attic = registry.rollback(draft.slug)
             if attic:
                 notes.append(f"rolled back {draft.slug} → {attic}")
+    elif verdict.startswith("REGRESSED") and reused is not None:
+        notes.append(f"the reused skill regressed; left it in place for inspection")
 
     return EvolutionResult(
         baseline=baseline,
@@ -198,4 +233,5 @@ def run_evolution(
         verdict=verdict,
         notes=notes,
         run_dir=run_dir,
+        reused_skill=reused.slug if reused is not None else None,
     )

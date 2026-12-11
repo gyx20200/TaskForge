@@ -299,7 +299,10 @@ def cmd_evolve(args: argparse.Namespace) -> int:
     )
     registry = SkillRegistry(root / args.skills_dir)
     distiller: object
-    if args.runtime == "octop":
+    if args.reuse_skill:
+        # No distillation this round; the distiller is never called.
+        distiller = TemplateDistiller()
+    elif args.runtime == "octop":
         from .adapters.octop import resolve_agent_factory
 
         distiller = AgentDistiller(resolve_agent_factory(args.agent_factory or None, model=args.model or None))
@@ -307,6 +310,8 @@ def cmd_evolve(args: argparse.Namespace) -> int:
         distiller = TemplateDistiller()
 
     print(f"[evolve] suite={args.suite} runtime={spec.label()} skills_dir={registry.root}")
+    if args.reuse_skill:
+        print(f"[evolve] reuse mode: measuring skills/{args.reuse_skill} (no distillation)")
     try:
         evolution = run_evolution(
             get_suite(args.suite),
@@ -316,6 +321,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             runs_root=Path(args.runs),
             suite=args.suite,
             skill_limit=args.skill_limit,
+            reuse_skill=args.reuse_skill or None,
         )
     finally:
         close = getattr(distiller, "close", None)
@@ -412,6 +418,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evo.add_argument("--max-attempts", type=int, default=3)
     evo.add_argument("--skill-limit", type=int, default=1, help="how many skills to learn per run")
+    evo.add_argument(
+        "--reuse-skill",
+        default="",
+        metavar="SLUG",
+        help="re-measure an existing skills/<slug> instead of distilling a new one",
+    )
     evo.add_argument("--skills-dir", default="skills", help="where learned skills live (default skills/)")
     evo.add_argument("--runs", default=".state/evolve", help="A/B ledgers (default .state/evolve)")
     evo.add_argument("--reports", default=DEFAULT_REPORTS, help=f"report dir (default {DEFAULT_REPORTS})")
