@@ -279,6 +279,24 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
+def filter_cases(cases: Sequence[Any], selector: str) -> list[Any]:
+    """Keep only the cases named in ``--cases``; unknown names are a hard error.
+
+    Selecting a single case is how a high-variance case (e.g. crash-recovery)
+    gets measured N times per arm without paying for the whole suite each round.
+    Order follows the selector, so reports read in the order you asked for.
+    """
+    names = [name.strip() for name in selector.split(",") if name.strip()]
+    if not names:
+        return list(cases)
+    known = {case.case_id: case for case in cases}
+    missing = [name for name in names if name not in known]
+    if missing:
+        available = ", ".join(known)
+        raise SystemExit(f"unknown case(s): {', '.join(missing)}; available: {available}")
+    return [known[name] for name in names]
+
+
 def cmd_evolve(args: argparse.Namespace) -> int:
     """Learn → install → A/B → report, in one command.
 
@@ -309,14 +327,17 @@ def cmd_evolve(args: argparse.Namespace) -> int:
     else:
         distiller = TemplateDistiller()
 
+    suite_cases = filter_cases(get_suite(args.suite), args.cases)
     print(f"[evolve] suite={args.suite} runtime={spec.label()} skills_dir={registry.root}")
     if args.reuse_skill:
         print(f"[evolve] reuse mode: measuring skills/{args.reuse_skill} (no distillation)")
     if args.route_skills != "off":
         print(f"[evolve] route-skills={args.route_skills}: evolved arm sees skills only on qualifying dispatches")
+    if args.cases:
+        print(f"[evolve] cases={','.join(case.case_id for case in suite_cases)}")
     try:
         evolution = run_evolution(
-            get_suite(args.suite),
+            suite_cases,
             spec,
             registry=registry,
             distiller=distiller,
@@ -435,6 +456,13 @@ def build_parser() -> argparse.ArgumentParser:
         "late=second dispatch on or retry, retry=failed-then-retried attempts only",
     )
     evo.add_argument("--skills-dir", default="skills", help="where learned skills live (default skills/)")
+    evo.add_argument(
+        "--cases",
+        default="",
+        metavar="CSV",
+        help="run only these cases (comma separated); default all. Use it to sample a high-variance "
+        "case N times per arm instead of paying for the whole suite",
+    )
     evo.add_argument("--runs", default=".state/evolve", help="A/B ledgers (default .state/evolve)")
     evo.add_argument("--reports", default=DEFAULT_REPORTS, help=f"report dir (default {DEFAULT_REPORTS})")
     evo.add_argument("--name", default="evolution-diff", help="report file stem")

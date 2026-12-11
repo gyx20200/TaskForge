@@ -13,6 +13,7 @@ import unittest
 import uuid
 from pathlib import Path
 
+from taskforge.cli import filter_cases
 from taskforge.modules.eval import RuntimeSpec, get_suite, run_suite
 from taskforge.modules.evolution import (
     ExperienceExtractor,
@@ -326,3 +327,16 @@ class SkillRoutingTests(_TempCase):
                 route_skills="always",
                 log=lambda _line: None,
             )
+
+
+class CaseSelectionTests(_TempCase):
+    def test_filter_keeps_selector_order_and_rejects_unknown_names(self) -> None:
+        cases = get_suite("baseline")
+        picked = filter_cases(cases, "two-step, crash-recovery")
+        self.assertEqual([case.case_id for case in picked], ["two-step", "crash-recovery"])
+        self.assertEqual(len(filter_cases(cases, "")), len(cases))
+        self.assertEqual([case.case_id for case in filter_cases(cases, "single-step")], ["single-step"])
+
+        with self.assertRaises(SystemExit) as ctx:
+            filter_cases(cases, "nope")
+        self.assertIn("available:", str(ctx.exception))

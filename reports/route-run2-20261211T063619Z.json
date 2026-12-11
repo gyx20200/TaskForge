@@ -1,0 +1,190 @@
+{
+  "meta": {
+    "runtime": "octop:default-model",
+    "model": "-",
+    "suite": "baseline",
+    "generated_at": "2026-12-11T14:36:19+08:00",
+    "python": "3.12.16",
+    "platform": "Windows 11",
+    "git_sha": "a57d5aa",
+    "taskforge": "0.1.0",
+    "skills": [
+      "crash-recovery-step-resume"
+    ],
+    "reused_skill": "crash-recovery-step-resume",
+    "verdict": "IMPROVED: fewer tokens and no more turns",
+    "run_dir": ".state\\evolve-route2\\evolve-20261211T143258",
+    "route_mode": "shape",
+    "staged_attempts": 7
+  },
+  "verdict": "IMPROVED: fewer tokens and no more turns",
+  "skills": [
+    {
+      "slug": "crash-recovery-step-resume",
+      "name": "crash-recovery-step-resume",
+      "description": "在进程被杀后重启时，先校验并复用上一次尝试已落盘的产物，避免重复步骤和重复副作用。",
+      "provenance": {
+        "case": "crash-recovery",
+        "task_id": "task_01M9HQQH1C82P8XZ7ZFS81F00F",
+        "step": "compose_report",
+        "thread_id": "tf-task_01M9HQQH1C82P8XZ7ZFS81F00F-r1"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "crash-recovery",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 85665,
+      "tokens_with": 52436,
+      "turns_without": 3,
+      "turns_with": 3,
+      "wall_ms_without": 49712,
+      "wall_ms_with": 31299
+    },
+    {
+      "case_id": "failure-path",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 22049,
+      "tokens_with": 18740,
+      "turns_without": 4,
+      "turns_with": 4,
+      "wall_ms_without": 13778,
+      "wall_ms_with": 12182
+    },
+    {
+      "case_id": "single-step",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 23269,
+      "tokens_with": 18202,
+      "turns_without": 1,
+      "turns_with": 1,
+      "wall_ms_without": 15523,
+      "wall_ms_with": 14260
+    },
+    {
+      "case_id": "two-step",
+      "ok_without": true,
+      "ok_with": true,
+      "tokens_without": 60459,
+      "tokens_with": 34450,
+      "turns_without": 2,
+      "turns_with": 2,
+      "wall_ms_without": 31740,
+      "wall_ms_with": 31654
+    }
+  ],
+  "baseline": {
+    "runtime": "octop:default-model",
+    "model": "-",
+    "cases": 4,
+    "succeeded": 4,
+    "success_rate": 1.0,
+    "turns_avg": 2.5,
+    "tokens_avg": 47860.5,
+    "wall_ms_avg": 27688.25,
+    "retries_total": 3,
+    "tokens_total": 191442,
+    "crash_cases": 1,
+    "recovery_ok": 1,
+    "recovery_rate": 1.0
+  },
+  "evolved": {
+    "runtime": "octop:default-model",
+    "model": "-",
+    "cases": 4,
+    "succeeded": 4,
+    "success_rate": 1.0,
+    "turns_avg": 2.5,
+    "tokens_avg": 30957.0,
+    "wall_ms_avg": 22348.75,
+    "retries_total": 3,
+    "tokens_total": 123828,
+    "crash_cases": 1,
+    "recovery_ok": 1,
+    "recovery_rate": 1.0
+  },
+  "notes": [
+    "pre-existing skills stashed to C:\\Users\\Username\\Documents\\deepseek-harness\\default-workspace\\taskforge\\.tmp\\skills-stash\\20261211T143258-ab",
+    "reused pre-existing skill 'crash-recovery-step-resume'; no distillation this round",
+    "skill injection routed (shape): a dispatch only sees skills when the route says the lesson applies (stash: C:\\Users\\Username\\Documents\\deepseek-harness\\default-workspace\\taskforge\\.taskforge-skill-stash)"
+  ],
+  "route": {
+    "mode": "shape",
+    "events": [
+      {
+        "case": "single-step",
+        "step": "summarize_findings",
+        "attempt": 1,
+        "thread": "tf-task_01M9HWZGE5VE7GN7CRKJQRXT1F-r1",
+        "staged": []
+      },
+      {
+        "case": "two-step",
+        "step": "collect_data",
+        "attempt": 1,
+        "thread": "tf-task_01M9HWZYCM5HCZE9RZJWC9NHPN-r1",
+        "staged": [
+          "crash-recovery-step-resume"
+        ]
+      },
+      {
+        "case": "two-step",
+        "step": "compose_report",
+        "attempt": 1,
+        "thread": "tf-task_01M9HWZYCM5HCZE9RZJWC9NHPN-r1",
+        "staged": [
+          "crash-recovery-step-resume"
+        ]
+      },
+      {
+        "case": "crash-recovery",
+        "step": "compose_report",
+        "attempt": 2,
+        "thread": "tf-task_01M9HX0XH3P43QKARE91TJ9TW3-r1",
+        "staged": [
+          "crash-recovery-step-resume"
+        ]
+      },
+      {
+        "case": "failure-path",
+        "step": "collect_data",
+        "attempt": 1,
+        "thread": "tf-task_01M9HX1W45WWCRHCMHRA5BZ0BV-r1",
+        "staged": [
+          "crash-recovery-step-resume"
+        ]
+      },
+      {
+        "case": "failure-path",
+        "step": "compose_report",
+        "attempt": 1,
+        "thread": "tf-task_01M9HX1W45WWCRHCMHRA5BZ0BV-r1",
+        "staged": [
+          "crash-recovery-step-resume"
+        ]
+      },
+      {
+        "case": "failure-path",
+        "step": "compose_report",
+        "attempt": 2,
+        "thread": "tf-task_01M9HX1W45WWCRHCMHRA5BZ0BV-r1",
+        "staged": [
+          "crash-recovery-step-resume"
+        ]
+      },
+      {
+        "case": "failure-path",
+        "step": "compose_report",
+        "attempt": 3,
+        "thread": "tf-task_01M9HX1W45WWCRHCMHRA5BZ0BV-r1",
+        "staged": [
+          "crash-recovery-step-resume"
+        ]
+      }
+    ]
+  }
+}

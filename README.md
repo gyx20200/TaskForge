@@ -308,7 +308,7 @@ python -m taskforge.cli evolve --runtime octop --model <model-id> \
   --runs .state/evolve-run2 --reports reports --name ab-run2
 ```
 
-`--reuse-skill <slug>` 跳过 extract→install，只把已有的 `skills/<slug>` 重新装回 with-skill 轮。这样对比的是"同一份技能"，模型噪声和技能质量不再混在一起；连跑 3 轮方向一致，才说明结论稳。每轮**务必换 `--runs` 目录**（ledger 不混用）；跑完 `git checkout -- skills` 清掉遗留技能再进下一轮。
+`--reuse-skill <slug>` 跳过 extract→install，只把已有的 `skills/<slug>` 重新装回 with-skill 轮。这样对比的是"同一份技能"，模型噪声和技能质量不再混在一起；连跑 3 轮方向一致，才说明结论稳。每轮**务必换 `--runs` 目录**（ledger 不混用）；跑完 `git checkout -- skills` 清掉遗留技能再进下一轮。只想盯一个高方差用例时加 `--cases crash-recovery`（逗号分隔可多选），省掉无关用例的开销。
 
 **为什么会有 `--route-skills`（真机 4 轮暴露的问题）**：4 轮的合计降幅是 -32.6% / -35.0% / +24.7% / -9.8%——机制有效，但单轮方差极大。更关键的是单步用例 `single-step`：它不需要任何"续跑"经验，却在其中 2 轮里 with-skill 多花 1.8 万 / 1.1 万 tokens（基线本身在 1.2 万–1.9 万波动，两者区间交叠，不能算铁证，但方向很可疑）。结论：**全局无差别注入会让无关任务"过度思考"**；硬门禁能拦"烂技能"，拦不住"好技能污染无关任务"。
 
@@ -328,6 +328,8 @@ python -m taskforge.cli evolve --runtime octop --model <model-id> \
 ```
 
 报告多一行 `| 技能注入 | 多步/重试任务（shape 路由） |`，JSON 里有 `route` 段（逐 dispatch 的 staged 技能），可以审计"哪一步真的看到了技能"。路由只改变 with-skill 轮"谁看到 skills/"，对比逻辑一行未动——它是控制变量，不是收益来源。
+
+**shape 实测（3 轮，报告 `reports/route-run*.md`）**：`two-step` 三轮全降（-34.6% / -43.0% / -6.3%）；`single-step` 因不注入技能，三轮 Δ 为 +8.5k / -5.1k / +3.8k——**这就是纯模型底噪（±8.5k）**，说明早期把单步波动全算作"技能污染"是高估；`crash-recovery` 前两轮大降（-21.5% / -38.8%），第三轮在**第一步（规划/取数）**上 47k→88k 暴涨，而恢复步骤本身三轮都更便宜——高方差定位在"注入技能后的规划步骤"，不是恢复步骤。要看单例分布时用 `--cases` 定点重采样（如 `--cases crash-recovery` 跑 5 轮/arm），不要用整轮合计下结论。
 
 **报告** `reports/evolution-diff.md` 包含：学到了什么（含来源）、逐用例 tokens/turns 的 无→有 对比与 Δ、合计、判定、读数须知。判定以 **tokens 为主、turns 为辅**：TOKENS 降且 turns 不增才叫 IMPROVED。
 
